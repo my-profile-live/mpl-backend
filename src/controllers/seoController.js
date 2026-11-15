@@ -101,9 +101,11 @@ function crawlerGraph(origin, ...pages) {
         "@type": "WebSite",
         "@id": `${origin}/#website`,
         name: "My Profile Live",
+        alternateName: ["MPL", "MyProfileLive"],
         url: origin,
         inLanguage: "en-IN",
         publisher: { "@id": `${origin}/#organization` },
+        copyrightHolder: { "@id": `${origin}/#organization` },
       },
       ...pages,
     ],
@@ -149,7 +151,16 @@ export function pricingPage(req, res) {
 <title>Plans and pricing | My Profile Live</title>
 <link rel="canonical" href="${escapeHtml(url)}" />
 <meta name="description" content="${escapeHtml(description)}" />
+<meta name="application-name" content="My Profile Live" />
+<meta name="apple-mobile-web-app-title" content="My Profile Live" />
 <meta name="robots" content="index, follow" />
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="My Profile Live" />
+<meta property="og:locale" content="en_IN" />
+<meta property="og:title" content="Plans and pricing | My Profile Live" />
+<meta property="og:description" content="${escapeHtml(description)}" />
+<meta property="og:url" content="${escapeHtml(url)}" />
+<meta property="og:image" content="${escapeHtml(`${origin}/og-image.png`)}" />
 ${jsonLdTag(crawlerGraph(origin, { "@type": "WebPage", "@id": `${url}#webpage`, name: "Plans and pricing", url, description, isPartOf: { "@id": `${origin}/#website` }, about: { "@id": `${origin}/#organization` } }))}
 <style>
 body{margin:0;font-family:Segoe UI,sans-serif;background:#f8fafc;color:#334155}
@@ -181,15 +192,32 @@ th{background:#f8fafc;font-size:.75rem;text-transform:uppercase}
 }
 
 function guidePage({ title, description, canonical, body, schema }) {
+  const t = escapeHtml(title);
+  const d = escapeHtml(description);
+  const u = escapeHtml(canonical);
+  const image = escapeHtml(`${siteOrigin()}/og-image.png`);
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>${escapeHtml(title)}</title>
-<link rel="canonical" href="${escapeHtml(canonical)}" />
-<meta name="description" content="${escapeHtml(description)}" />
+<title>${t}</title>
+<link rel="canonical" href="${u}" />
+<meta name="description" content="${d}" />
+<meta name="application-name" content="My Profile Live" />
+<meta name="apple-mobile-web-app-title" content="My Profile Live" />
 <meta name="robots" content="index, follow" />
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="My Profile Live" />
+<meta property="og:locale" content="en_IN" />
+<meta property="og:title" content="${t}" />
+<meta property="og:description" content="${d}" />
+<meta property="og:url" content="${u}" />
+<meta property="og:image" content="${image}" />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:title" content="${t}" />
+<meta name="twitter:description" content="${d}" />
+<meta name="twitter:image" content="${image}" />
 ${schema ? jsonLdTag(schema) : ""}
 </head>
 <body>
