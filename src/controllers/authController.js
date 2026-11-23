@@ -31,6 +31,7 @@ import { ensurePublicSlug } from "../utils/publicSlug.js";
 import { promoteVerifiedCompany } from "../utils/companyStatus.js";
 import { recordCouponPayment } from "../utils/couponPricing.js";
 import { sendInvoiceForAccount } from "./invoiceController.js";
+import { attachReferral, markReferralEligible, rewardReferrer } from "../utils/referral.js";
 
 /* ───────────────────────── CONSTANTS ───────────────────────── */
 const MODEL = { jobseeker: JobSeeker, company: Company };
@@ -273,6 +274,7 @@ export const signupCompany = asyncHandler(async (req, res) => {
 
     /* 🎁 Log the free plan as a Subscription record */
     await logFreePlanSubscription("company", company);
+    if (body.referredBy) await attachReferral({ code: body.referredBy, userType: "company", user: company });
 
     return res
       .status(201)
@@ -396,6 +398,7 @@ export const signupJobSeeker = asyncHandler(async (req, res) => {
 
     /* 🎁 Log the free plan as a Subscription record */
     await logFreePlanSubscription("jobseeker", userDoc);
+    if (body.referredBy) await attachReferral({ code: body.referredBy, userType: "jobseeker", user: userDoc });
     await ensurePublicSlug(userDoc._id, userDoc.fullName).catch((err) => {
       console.error("[slug]", err.message);
     });
@@ -563,6 +566,9 @@ export const verifySignupOtp = asyncHandler(async (req, res) => {
 
     /* 🎁 Log the free plan as a Subscription record */
     await logFreePlanSubscription(pending.userType, userDoc);
+    if (pending.payload?.referredBy) {
+      await attachReferral({ code: pending.payload.referredBy, userType: pending.userType, user: userDoc });
+    }
     if (pending.userType === "jobseeker") {
       await ensurePublicSlug(userDoc._id, userDoc.fullName).catch((err) => {
         console.error("[slug]", err.message);
@@ -751,8 +757,8 @@ export const loginWithEmail = asyncHandler(async (req, res) => {
     const admin = await AdminUser.findOne({ email: lower }).select("+passwordHash");
     if (admin) {
       const adminMatch = await bcrypt.compare(password, admin.passwordHash);
-      if (!adminMatch) throw new ApiError(401, "Invalid email or password.");
-      return res.json(new ApiResponse(200, staffSession("admin", admin), "Logged in."));
+      if (!adminMatch || admin.active === false) throw new ApiError(401, "Invalid email or password.");
+      return res.json(new ApiResponse(200, staffSession(admin.role === "blog" ? "blog" : "admin", admin), "Logged in."));
     }
 
     const agent = await Affiliate.findOne({
@@ -1341,6 +1347,20 @@ export const completeSignupPayment = asyncHandler(async (req, res) => {
     await recordCouponPayment({ payment, user, userType });
   } catch (err) {
     console.error("[coupon]", err.message);
+  }
+
+  /* Referral: a 12-month plan unlocks referring, and any paid plan earns the referrer a reward. */
+  try {
+    await markReferralEligible(user, userType, payment.planId || "1m");
+    await rewardReferrer({
+      userType,
+      user,
+      planId: payment.planId || "1m",
+      cashPaise: payment.amount,
+      paymentRef: payment.paymentId,
+    });
+  } catch (err) {
+    console.error("[referral]", err.message);
   }
 
   try {

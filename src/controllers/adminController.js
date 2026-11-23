@@ -36,13 +36,14 @@ export async function login(req, res) {
   const email = String(req.body.email || "").trim().toLowerCase();
   const password = String(req.body.password || "");
   const admin = await AdminUser.findOne({ email }).select("+passwordHash");
-  if (!admin || !(await bcrypt.compare(password, admin.passwordHash))) {
+  if (!admin || admin.active === false || !(await bcrypt.compare(password, admin.passwordHash))) {
     throw new ApiError(401, "Invalid admin login.");
   }
-  const token = signToken({ id: admin._id.toString(), role: "admin" });
+  const role = admin.role === "blog" ? "blog" : "admin";
+  const token = signToken({ id: admin._id.toString(), role });
   res.json(new ApiResponse(200, {
     token,
-    userType: "admin",
+    userType: role,
     profile: { id: admin._id, name: admin.name, email: admin.email },
   }, "Admin login successful."));
 }

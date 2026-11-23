@@ -3,6 +3,7 @@ import rateLimit from "express-rate-limit";
 import * as candidates from "../controllers/candidateController.js";
 import * as seo from "../controllers/seoController.js";
 import { submitEnquiry } from "../controllers/contactController.js";
+import * as blog from "../controllers/blogController.js";
 
 const router = Router();
 
@@ -27,6 +28,20 @@ const publicProfileLimiter = rateLimit({
 
 /* No auth. Contact details are stripped in the controller. */
 router.get("/llms.txt", seo.llmsTxt);
+router.get("/llms-full.txt", seo.llmsFullTxt);
+
+/* Blog. nginx maps /blog/... on the site to /api/public/blog/... here. */
+router.get("/blog-latest", blog.latestJson);
+router.get("/blog", blog.blogHome);
+router.get("/blog/rss.xml", blog.rssFeed);
+router.get("/blog/page/:page", blog.blogHome);
+router.get("/blog/category/:slug", blog.categoryPage);
+router.get("/blog/category/:slug/page/:page", blog.categoryPage);
+router.get("/blog/tag/:slug", blog.tagPage);
+router.get("/blog/tag/:slug/page/:page", blog.tagPage);
+router.get("/blog/author/:slug", blog.authorPage);
+router.get("/blog/author/:slug/page/:page", blog.authorPage);
+router.get("/blog/:slug", blog.postPage);
 router.get("/home", seo.homePage);
 router.get("/about", seo.aboutPage);
 router.get("/contact", seo.contactPage);

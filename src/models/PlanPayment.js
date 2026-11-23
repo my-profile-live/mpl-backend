@@ -28,6 +28,8 @@ const planPaymentSchema = new mongoose.Schema(
     couponCode: { type: String, default: null },
     refCode: { type: String, default: null },
     listAmount: { type: Number, default: null },
+    /* Part of the price paid from the referral wallet, in paise. `amount` is the card or UPI part. */
+    walletPaise: { type: Number, default: 0 },
     currency: { type: String, default: "INR" },
 
     status: {

@@ -4,10 +4,11 @@ import StoredImage from "../models/StoredImage.js";
 import { paidCandidateQuery } from "../utils/candidateVisibility.js";
 import { COMPANY_PLANS, CANDIDATE_PLANS, EXTRA_LEAD_PRICING } from "../data/plans.js";
 import { chargePaise } from "../utils/gst.js";
+import { blogFullText, blogLlmsLines, blogSitemapEntries } from "../utils/blogFeeds.js";
 
 const PAGE_SIZE = 10000;
 
-function siteOrigin() {
+export function siteOrigin() {
   const raw = process.env.FRONTEND_URL || process.env.CLIENT_URL || "https://myprofilelive.com";
   return raw.split(",")[0].trim().replace(/\/$/, "");
 }
@@ -26,7 +27,7 @@ function urlEntry(loc, lastmod, priority) {
   return `<url><loc>${loc}</loc><lastmod>${mod}</lastmod><changefreq>weekly</changefreq><priority>${priority}</priority></url>`;
 }
 
-function jsonLdTag(data) {
+export function jsonLdTag(data) {
   return `<script type="application/ld+json">${JSON.stringify(data).replace(/</g, "\\u003c")}</script>`;
 }
 
@@ -49,7 +50,7 @@ function faqEntities() {
   }));
 }
 
-function crawlerGraph(origin, ...pages) {
+export function crawlerGraph(origin, ...pages) {
   return {
     "@context": "https://schema.org",
     "@graph": [
@@ -321,10 +322,11 @@ export async function sitemapIndex(req, res) {
     const people = await JobSeeker.find(listed()).select("publicSlug updatedAt").sort({ _id: 1 }).lean();
     const body = [
       ...staticPages(origin),
+      ...(await blogSitemapEntries(origin)),
       ...people.map((person) => urlEntry(`${origin}/${person.publicSlug}`, person.updatedAt, "0.8")),
     ].join("");
     res.set("Content-Type", "application/xml; charset=utf-8");
-    res.send(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${body}</urlset>`);
+    res.send(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">${body}</urlset>`);
     return;
   }
 
@@ -342,8 +344,7 @@ function markdownLink(title, url, description) {
   return note ? `- [${label}](${url}): ${note}` : `- [${label}](${url})`;
 }
 
-export async function llmsTxt(req, res) {
-  const origin = siteOrigin();
+async function buildLlmsLines(origin) {
   const people = await JobSeeker.find(listed())
     .select("fullName publicSlug currentJobTitle currentCompany city state")
     .sort({ updatedAt: -1, fullName: 1 })
@@ -371,6 +372,8 @@ export async function llmsTxt(req, res) {
     markdownLink("About", `${origin}/about`, "Goals and vision of My Profile Live, operated from Surat"),
     markdownLink("Plans and pricing", `${origin}/pricing`, "Company and job seeker plans, lead counts, and GST"),
     markdownLink("FAQ", `${origin}/faq`, "How private contact, trials, and unlock work"),
+    markdownLink("Blog", `${origin}/blog`, "Hiring and career articles"),
+    markdownLink("Full text for AI tools", `${origin}/llms-full.txt`, "This file plus the FAQ and every blog article in full"),
     markdownLink("Contact", `${origin}/contact`, "NILKANTH ENTERPRISE office in Surat"),
     markdownLink("Privacy policy", `${origin}/privacy-policy`, "How My Profile Live handles personal information"),
     markdownLink("Sitemap", `${origin}/sitemap.xml`, "Every public URL currently available to search engines"),
@@ -411,11 +414,34 @@ export async function llmsTxt(req, res) {
     profiles.length ? profiles.join("\n") : "No active public profiles are listed right now.",
     "",
   ];
+  return lines;
+}
 
+/** Puts the blog section just before the business details. */
+function withBlog(lines, blogLines) {
+  const at = lines.indexOf("## Business");
+  if (at === -1 || !blogLines.length) return lines;
+  return [...lines.slice(0, at), ...blogLines, ...lines.slice(at)];
+}
+
+export async function llmsTxt(req, res) {
+  const origin = siteOrigin();
+  const lines = withBlog(await buildLlmsLines(origin), await blogLlmsLines(origin));
   res.set("Content-Type", "text/plain; charset=utf-8");
   res.set("Cache-Control", "public, max-age=120");
   res.set("Cloudflare-CDN-Cache-Control", "max-age=120");
   res.send(lines.join("\n"));
+}
+
+/** llms-full.txt: everything in llms.txt, the FAQ, and the full text of every blog article. */
+export async function llmsFullTxt(req, res) {
+  const origin = siteOrigin();
+  const base = withBlog(await buildLlmsLines(origin), await blogLlmsLines(origin));
+  const faq = ["## FAQ", "", ...HOME_FAQS.flatMap(([q, a]) => [`### ${q}`, a, ""])];
+  const articles = await blogFullText(origin);
+  res.set("Content-Type", "text/plain; charset=utf-8");
+  res.set("Cache-Control", "public, max-age=300");
+  res.send([...base, ...faq, articles].join("\n"));
 }
 
 export async function sitemapPage(req, res) {
@@ -430,10 +456,10 @@ export async function sitemapPage(req, res) {
 
   const entries = people.map((person) => urlEntry(`${origin}/${person.publicSlug}`, person.updatedAt, "0.8"));
   if (page === 1) {
-    entries.unshift(...staticPages(origin));
+    entries.unshift(...staticPages(origin), ...(await blogSitemapEntries(origin)));
   }
   res.set("Content-Type", "application/xml; charset=utf-8");
-  res.send(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${entries.join("")}</urlset>`);
+  res.send(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">${entries.join("")}</urlset>`);
 }
 
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*-\d{4,8}$/;

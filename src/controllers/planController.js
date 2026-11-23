@@ -16,6 +16,9 @@ import {
 import { sendInvoiceForPayment } from "./invoiceController.js";
 import { chargePaise } from "../utils/gst.js";
 import { quoteOffer, recordCouponPayment } from "../utils/couponPricing.js";
+import { nanoid } from "nanoid";
+import { debitWallet, walletBalance } from "../utils/wallet.js";
+import { markReferralEligible, rewardReferrer } from "../utils/referral.js";
 
 async function emailPaidInvoice(user, userType, paymentId) {
   try {
@@ -92,17 +95,60 @@ function checkoutPayload(order, extra) {
 }
 
 /** Returns true only for the request that first confirms a paid order. */
+function isWalletOrder(orderId) {
+  return String(orderId || "").startsWith("wallet_");
+}
+
+/** How much of a price the wallet covers. The card or UPI part is never below ₹1. */
+async function splitWallet({ userType, user, totalPaise, useWallet }) {
+  if (!useWallet || userType !== "jobseeker") return { walletPaise: 0, gatewayPaise: totalPaise };
+  const balance = await walletBalance(user._id);
+  let walletPaise = Math.max(0, Math.min(balance, totalPaise));
+  let gatewayPaise = totalPaise - walletPaise;
+  if (gatewayPaise > 0 && gatewayPaise < 100) {
+    walletPaise = Math.max(0, totalPaise - 100);
+    gatewayPaise = totalPaise - walletPaise;
+  }
+  return { walletPaise, gatewayPaise };
+}
+
+/** Records the wallet part of a purchase. Returns false only when a wallet-only order cannot be paid. */
+async function spendWalletPart(record) {
+  if (!(record.walletPaise > 0)) return true;
+  const debit = await debitWallet({
+    userId: record.user,
+    amountPaise: record.walletPaise,
+    reason: record.purpose === "plan" ? "plan_purchase" : "extra_leads",
+    key: `purchase:${record._id}`,
+    paymentId: record.paymentId,
+    note: record.purpose === "plan" ? `Plan ${record.planId}` : `${record.leadsCount} extra leads`,
+  });
+  if (debit.ok || debit.duplicate) return true;
+  /* The customer already paid the card part, so the purchase stands. Log it for review. */
+  if (record.amount > 0) {
+    console.error("[wallet] debit failed after card payment:", String(record._id));
+    return true;
+  }
+  return false;
+}
+
 async function claimPaidRecord(record) {
   if (record.status === "paid") return false;
 
-  let remote;
-  try {
-    remote = await fetchCashfreeOrder(record.orderId);
-  } catch (err) {
-    throw new ApiError(err.statusCode || 502, err.message || "Could not confirm payment.");
-  }
-  if (!isPaidOrder(remote, record.amount)) {
-    throw new ApiError(400, "Payment was not completed.");
+  if (isWalletOrder(record.orderId)) {
+    if (!(record.walletPaise > 0) || record.amount !== 0) {
+      throw new ApiError(400, "This wallet order is not valid.");
+    }
+  } else {
+    let remote;
+    try {
+      remote = await fetchCashfreeOrder(record.orderId);
+    } catch (err) {
+      throw new ApiError(err.statusCode || 502, err.message || "Could not confirm payment.");
+    }
+    if (!isPaidOrder(remote, record.amount)) {
+      throw new ApiError(400, "Payment was not completed.");
+    }
   }
 
   const won = await PlanPayment.findOneAndUpdate(
@@ -110,7 +156,13 @@ async function claimPaidRecord(record) {
     { $set: { status: "paid" } },
     { new: true }
   );
-  return Boolean(won);
+  if (!won) return false;
+
+  if (!(await spendWalletPart(record))) {
+    await PlanPayment.updateOne({ _id: record._id }, { $set: { status: "failed" } });
+    throw new ApiError(402, "Your wallet balance is not enough for this purchase anymore.");
+  }
+  return true;
 }
 
 /* ─────────────────────── READ ─────────────────────── */
@@ -164,10 +216,43 @@ export async function createPlanOrder(req, res) {
     userId: req.userDoc._id,
     totalPaise: chargePaise(userType, plan.price * 100).totalPaise,
   });
-  const amountPaise = quoted.totalPaise;
+  const totalPaise = quoted.totalPaise;
   const mode = paymentMode();
   if (mode === "unavailable") {
     throw new ApiError(503, "Payments are temporarily unavailable.");
+  }
+
+  /* Referral wallet (job seekers). In test mode only a full wallet payment is simulated. */
+  let split = await splitWallet({ userType, user: req.userDoc, totalPaise, useWallet: Boolean(req.body.useWallet) });
+  if (mode === "dummy" && split.gatewayPaise > 0) split = { walletPaise: 0, gatewayPaise: totalPaise };
+  const amountPaise = split.gatewayPaise;
+
+  if (split.walletPaise > 0 && split.gatewayPaise === 0) {
+    const walletOrderId = `wallet_${nanoid(14)}`;
+    await PlanPayment.create({
+      userType,
+      user: req.userDoc._id,
+      userModel: "JobSeeker",
+      purpose: "plan",
+      planId: plan.id,
+      orderId: walletOrderId,
+      paymentId: walletOrderId,
+      amount: 0,
+      walletPaise: split.walletPaise,
+      currency: "INR",
+      status: "created",
+      dummy: false,
+      couponCode: quoted.coupon ? quoted.code : null,
+      listAmount: quoted.listPaise || totalPaise,
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+    });
+    return res.json(
+      new ApiResponse(
+        200,
+        { dummy: false, provider: "wallet", wallet: true, orderId: walletOrderId, amount: 0, walletPaise: split.walletPaise, totalPaise, currency: "INR", planId: plan.id, planLabel: plan.label },
+        "Wallet order created."
+      )
+    );
   }
 
   /* ─── Dummy mode ─── */
@@ -207,12 +292,13 @@ export async function createPlanOrder(req, res) {
     orderId: order.id,
     paymentId: order.id,
     amount: amountPaise,
+    walletPaise: split.walletPaise,
     currency: "INR",
     status: "created",
     dummy: false,
     couponCode: quoted.coupon ? quoted.code : null,
     refCode: req.body.ref || null,
-    listAmount: quoted.listPaise || amountPaise,
+    listAmount: quoted.listPaise || totalPaise,
     expiresAt: new Date(Date.now() + 60 * 60 * 1000),
   });
 
@@ -221,6 +307,8 @@ export async function createPlanOrder(req, res) {
       200,
       checkoutPayload(order, {
         amount: amountPaise,
+        walletPaise: split.walletPaise,
+        totalPaise,
         description: plan.label,
         planId: plan.id,
         planLabel: plan.label,
@@ -241,7 +329,8 @@ export async function verifyPlanPayment(req, res) {
 
   const userType = req.user.role;
   const user = req.userDoc;
-  const mode = paymentMode();
+  const walletOrder = isWalletOrder(orderId);
+  const mode = walletOrder ? "live" : paymentMode();
   if (mode === "unavailable") {
     throw new ApiError(503, "Payments are temporarily unavailable.");
   }
@@ -361,6 +450,14 @@ export async function verifyPlanPayment(req, res) {
     console.error("[coupon]", err.message);
   }
 
+  /* Referral: a 12-month plan unlocks referring. Real money paid earns the referrer a reward. */
+  try {
+    await markReferralEligible(user, userType, plan.id);
+    await rewardReferrer({ userType, user, planId: plan.id, cashPaise: amountPaise, paymentRef: paymentId });
+  } catch (err) {
+    console.error("[referral]", err.message);
+  }
+
   res.json(
     new ApiResponse(
       200,
@@ -399,10 +496,40 @@ export async function createExtraLeadsOrder(req, res) {
     throw new ApiError(400, "Maximum purchase is 500 leads per order.");
   }
 
-  const amountPaise = chargePaise(userType, count * pricing.perLead * 100).totalPaise;
+  const totalPaise = chargePaise(userType, count * pricing.perLead * 100).totalPaise;
   const mode = paymentMode();
   if (mode === "unavailable") {
     throw new ApiError(503, "Payments are temporarily unavailable.");
+  }
+
+  let split = await splitWallet({ userType, user: req.userDoc, totalPaise, useWallet: Boolean(req.body.useWallet) });
+  if (mode === "dummy" && split.gatewayPaise > 0) split = { walletPaise: 0, gatewayPaise: totalPaise };
+  const amountPaise = split.gatewayPaise;
+
+  if (split.walletPaise > 0 && split.gatewayPaise === 0) {
+    const walletOrderId = `wallet_${nanoid(14)}`;
+    await PlanPayment.create({
+      userType,
+      user: req.userDoc._id,
+      userModel: "JobSeeker",
+      purpose: "extra-leads",
+      leadsCount: count,
+      orderId: walletOrderId,
+      paymentId: walletOrderId,
+      amount: 0,
+      walletPaise: split.walletPaise,
+      currency: "INR",
+      status: "created",
+      dummy: false,
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+    });
+    return res.json(
+      new ApiResponse(
+        200,
+        { dummy: false, provider: "wallet", wallet: true, orderId: walletOrderId, amount: 0, walletPaise: split.walletPaise, totalPaise, currency: "INR", count },
+        "Wallet order created."
+      )
+    );
   }
 
   if (mode === "dummy") {
@@ -440,6 +567,8 @@ export async function createExtraLeadsOrder(req, res) {
     orderId: order.id,
     paymentId: order.id,
     amount: amountPaise,
+    walletPaise: split.walletPaise,
+    listAmount: totalPaise,
     currency: "INR",
     status: "created",
     dummy: false,
@@ -451,6 +580,8 @@ export async function createExtraLeadsOrder(req, res) {
       200,
       checkoutPayload(order, {
         amount: amountPaise,
+        walletPaise: split.walletPaise,
+        totalPaise,
         count,
         description: `${count} extra leads`,
       }),
@@ -474,7 +605,7 @@ export async function verifyExtraLeadsPayment(req, res) {
     throw new ApiError(402, "Your plan has expired. Upgrade your plan before buying extra credits.");
   }
 
-  const mode = paymentMode();
+  const mode = isWalletOrder(orderId) ? "live" : paymentMode();
   if (mode === "unavailable") {
     throw new ApiError(503, "Payments are temporarily unavailable.");
   }

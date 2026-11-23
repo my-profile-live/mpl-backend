@@ -67,6 +67,7 @@ const jsonBoolean = (defaultValue = false) =>
 
 /* ── Company signup ── */
 export const companySignupSchema = z.object({
+  referredBy: z.string().trim().max(24).optional(),
   companyName: z
     .string()
     .trim()
@@ -258,6 +259,7 @@ const employmentEntry = z.object({
 
 export const jobSeekerSignupSchema = z
   .object({
+    referredBy: z.string().trim().max(24).optional(),
     fullName: z
       .string()
       .trim()

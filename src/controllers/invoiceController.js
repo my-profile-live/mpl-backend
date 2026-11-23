@@ -149,7 +149,9 @@ function buyerFrom(user, userType) {
 function presentInvoice(payment, buyer) {
   const seller = sellerProfile();
   const sameState = Boolean(seller.stateCode && buyer.stateCode && seller.stateCode === buyer.stateCode);
-  const tax = splitTax(payment.amount, sameState);
+  /* The invoice is for the full price, including any part paid from the referral wallet. */
+  const grossPaise = Math.round(Number(payment.amount) || 0) + Math.round(Number(payment.walletPaise) || 0);
+  const tax = splitTax(grossPaise, sameState);
   const line = lineFor(payment);
   return {
     id: String(payment._id),
@@ -171,7 +173,8 @@ function presentInvoice(payment, buyer) {
     sgst: rupeesFromPaise(tax.sgstPaise),
     igstRate: sameState ? 0 : 18,
     igst: rupeesFromPaise(tax.igstPaise),
-    total: rupeesFromPaise(payment.amount),
+    total: rupeesFromPaise(grossPaise),
+    walletPaid: rupeesFromPaise(payment.walletPaise || 0),
   };
 }
 

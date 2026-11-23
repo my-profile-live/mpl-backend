@@ -29,12 +29,18 @@ export async function protect(req, res, next) {
     throw new ApiError(401, "Invalid or expired token.");
   }
 
-  const models = { company: Company, jobseeker: JobSeeker, admin: AdminUser, agent: Affiliate };
+  const models = { company: Company, jobseeker: JobSeeker, admin: AdminUser, blog: AdminUser, agent: Affiliate };
   const Model = models[decoded.role];
   if (!Model) throw new ApiError(401, "Invalid or expired token.");
 
   const doc = await Model.findById(decoded.id);
   if (!doc) throw new ApiError(401, "Account no longer exists.");
+
+  /* Staff tokens must match the account's role, and a switched-off account stops working at once. */
+  if (decoded.role === "admin" || decoded.role === "blog") {
+    const actual = doc.role === "blog" ? "blog" : "admin";
+    if (actual !== decoded.role || doc.active === false) throw new ApiError(401, "Invalid or expired token.");
+  }
 
   if (doc.passwordChangedAt && decoded.iat < Math.floor(new Date(doc.passwordChangedAt).getTime() / 1000)) {
     throw new ApiError(401, "Your session ended. Please sign in again.");

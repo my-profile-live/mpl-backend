@@ -100,10 +100,17 @@ const jobSeekerSchema = new mongoose.Schema(
     paymentId: { type: String, default: null },   /* ✅ NEW — mirrors Company */
      hasSeenWelcome: { type: Boolean, default: false },
 
+    // ── Referral program ──────────────────────────────
+    referralCode: { type: String, uppercase: true, trim: true, default: undefined },
+    referralEligible: { type: Boolean, default: false },
+    referralEligibleAt: { type: Date, default: null },
+
     lastLoginAt: Date,
   },
   { timestamps: true }
 );
+
+jobSeekerSchema.index({ referralCode: 1 }, { unique: true, partialFilterExpression: { referralCode: { $type: "string" } } });
 
 jobSeekerSchema.index({
   fullName: "text",
