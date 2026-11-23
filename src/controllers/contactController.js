@@ -79,7 +79,7 @@ export async function submitEnquiry(req, res) {
     console.error("[contact] admin mail failed:", err?.message || err);
     return res.status(503).json({
       success: false,
-      message: "The message could not be sent just now. Call +91 7600688820 or email info@myprofilelive.com.",
+      message: "The message could not be sent just now. Email info@myprofilelive.com.",
     });
   }
 
@@ -90,7 +90,7 @@ export async function submitEnquiry(req, res) {
       html: emailLayout({
         preheader: "We have your message about My Profile Live.",
         title: "We received your message",
-        footerNote: "Replies come from info@myprofilelive.com. You can also call +91 7600688820.",
+        footerNote: "Replies come from info@myprofilelive.com.",
         bodyHtml: `
           <p style="margin:0 0 12px;">Hello ${escapeHtml(safe.name)},</p>
           <p style="margin:0 0 12px;">NILKANTH ENTERPRISE has your message about My Profile Live. We will write back to this email address.</p>

@@ -38,7 +38,7 @@ const HOME_FAQS = [
   ["What does a new job seeker pay?", "A new job seeker starts on a 3-month trial for ₹1, including GST, with 10 credits. Longer job seeker plans already include GST."],
   ["How does a company reach a candidate?", "The company opens the public profile, then uses Unlock Contact. That spends one lead and reveals the phone number and email for that candidate."],
   ["Do you post jobs on this site?", "No. Companies do not post openings here, and job seekers do not apply to a job ad. Hiring starts from the verified profile."],
-  ["Where is My Profile Live based?", "The platform is operated by NILKANTH ENTERPRISE from Mota Varachha, Surat, Gujarat, India. The contact page lists the address, phone, and email."],
+  ["Where is My Profile Live based?", "The platform is operated by NILKANTH ENTERPRISE from Surat, Gujarat, India. The contact page lists the email."],
 ];
 
 function faqEntities() {
@@ -61,15 +61,12 @@ function crawlerGraph(origin, ...pages) {
         url: origin,
         logo: `${origin}/mpl-logo.webp`,
         email: "info@myprofilelive.com",
-        telephone: "+91-7600688820",
         taxID: "24AASFN7398A1ZW",
         slogan: "Right executive. Right company. Faster hiring.",
         address: {
           "@type": "PostalAddress",
-          streetAddress: "GF, House No 594, Nishal Faliyu, Mota Varachha Main Road, Mota Varachha",
           addressLocality: "Surat",
           addressRegion: "Gujarat",
-          postalCode: "394105",
           addressCountry: "IN",
         },
         areaServed: "India",
@@ -90,7 +87,6 @@ function crawlerGraph(origin, ...pages) {
         contactPoint: {
           "@type": "ContactPoint",
           contactType: "customer support",
-          telephone: "+91-7600688820",
           email: "info@myprofilelive.com",
           areaServed: "IN",
           availableLanguage: ["en"],
@@ -239,7 +235,7 @@ export function aboutPage(req, res) {
     body: `<h1>About My Profile Live</h1>
 <p>A company should meet the right executive without posting a job and waiting. A job seeker should be discoverable without putting a phone number on the open internet.</p>
 <p>The job seeker keeps one verified public profile. The company browses it, then unlocks contact only when it is ready to talk.</p>
-<p>My Profile Live is operated by NILKANTH ENTERPRISE, GF, House No 594, Nishal Faliyu, Mota Varachha Main Road, Mota Varachha, Surat, Gujarat, 394105, India.</p>
+<p>My Profile Live is operated by NILKANTH ENTERPRISE, Surat, Gujarat, India.</p>
 <p><a href="${origin}/pricing">Pricing</a> · <a href="${origin}/contact">Contact</a> · <a href="${origin}/faq">FAQ</a></p>`,
   });
   res.set("Content-Type", "text/html; charset=utf-8");
@@ -249,15 +245,14 @@ export function aboutPage(req, res) {
 
 export function contactPage(req, res) {
   const origin = siteOrigin();
-  const description = "Contact NILKANTH ENTERPRISE in Mota Varachha, Surat. Phone +91 7600688820. Email info@myprofilelive.com.";
+  const description = "Contact NILKANTH ENTERPRISE in Surat. Email info@myprofilelive.com.";
   const html = guidePage({
     title: "Contact us | My Profile Live",
     description,
     canonical: `${origin}/contact`,
     schema: crawlerGraph(origin, { "@type": "ContactPage", "@id": `${origin}/contact#webpage`, name: "Contact us", url: `${origin}/contact`, description, isPartOf: { "@id": `${origin}/#website` }, about: { "@id": `${origin}/#organization` } }),
     body: `<h1>Contact us</h1>
-<p>NILKANTH ENTERPRISE<br>GF, House No 594, Nishal Faliyu, Mota Varachha Main Road, Mota Varachha, Surat, Gujarat, 394105</p>
-<p>Phone: <a href="tel:+917600688820">+91 7600688820</a></p>
+<p>NILKANTH ENTERPRISE, Surat, Gujarat</p>
 <p>Email: <a href="mailto:info@myprofilelive.com">info@myprofilelive.com</a></p>
 <p>The contact page on the website also has a form. It emails the platform team and sends a confirmation to the person who wrote.</p>
 <p><a href="${origin}/about">About</a> · <a href="${origin}/privacy-policy">Privacy policy</a></p>`,
@@ -376,7 +371,7 @@ export async function llmsTxt(req, res) {
     markdownLink("About", `${origin}/about`, "Goals and vision of My Profile Live, operated from Surat"),
     markdownLink("Plans and pricing", `${origin}/pricing`, "Company and job seeker plans, lead counts, and GST"),
     markdownLink("FAQ", `${origin}/faq`, "How private contact, trials, and unlock work"),
-    markdownLink("Contact", `${origin}/contact`, "NILKANTH ENTERPRISE office in Mota Varachha, Surat"),
+    markdownLink("Contact", `${origin}/contact`, "NILKANTH ENTERPRISE office in Surat"),
     markdownLink("Privacy policy", `${origin}/privacy-policy`, "How My Profile Live handles personal information"),
     markdownLink("Sitemap", `${origin}/sitemap.xml`, "Every public URL currently available to search engines"),
     "",
@@ -384,8 +379,6 @@ export async function llmsTxt(req, res) {
     "",
     "- Legal name: NILKANTH ENTERPRISE",
     "- GSTIN: 24AASFN7398A1ZW",
-    "- Address: GF, House No 594, Nishal Faliyu, Mota Varachha Main Road, Mota Varachha, Surat, Gujarat, 394105, India",
-    "- Phone: +91 7600688820",
     "- Email: info@myprofilelive.com",
     "- Slogan: Right executive. Right company. Faster hiring.",
     "",
