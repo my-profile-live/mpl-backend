@@ -8,6 +8,7 @@ import { randomPassword } from "../../services/crypto.js";
 import { RESOURCES, RESOURCE_GROUPS, resourceMeta } from "../../services/resourceDefs.js";
 import { disableTwoFactor } from "../../services/twoFactor.js";
 import { TWO_FACTOR_SELECT } from "../../models/twoFactorFields.js";
+import { equalsWithDefault, withDefaults } from "../../services/schemaDefaults.js";
 
 const STRONG_ADMIN = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{10,72}$/;
 const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -50,10 +51,8 @@ function buildFilter(d, query) {
     const raw = query[`f_${flt.key}`] ?? query[flt.key];
     if (raw === undefined || raw === "" || raw === "all") continue;
     const value = raw === "true" ? true : raw === "false" ? false : String(raw).slice(0, 60);
-    /* An agent's or admin's "active" can be missing on older rows, which counts as active. */
-    if (flt.key === "active" && value === true) and.push({ active: { $ne: false } });
-    else if (flt.key === "totpEnabled" && value === false) and.push({ totpEnabled: { $ne: true } });
-    else and.push({ [flt.key]: value });
+    /* Older rows can miss a field; the app treats a missing field as its default, so the filter does too. */
+    and.push(equalsWithDefault(d.model, flt.key, value));
   }
   const from = query.from ? new Date(query.from) : null;
   const to = query.to ? new Date(query.to) : null;
@@ -64,7 +63,8 @@ function buildFilter(d, query) {
 }
 
 function present(d, doc) {
-  const row = { ...doc, id: String(doc._id) };
+  /* Missing fields are shown as the default the app uses, so the console shows what people actually get. */
+  const row = { ...withDefaults(d.model, doc, d.hidden || []), id: String(doc._id) };
   delete row._id;
   delete row.__v;
   row._title = d.title ? d.title(doc) : row.id;

@@ -91,7 +91,7 @@ import { STAFF_GROUPS, ALL_KEYS, BLOG_KEYS, cleanGrants, staffGrants } from "../
 
 /** GET /api/control/staff-permissions: every switch, and what each staff account currently has. */
 export async function staffOverview(req, res) {
-  const rows = await AdminUser.find({ role: { $in: ["admin", "blog"] } }).select("name email role active permissions permissionsSet").lean();
+  const rows = await AdminUser.find({ role: { $ne: "superadmin" } }).select("name email role active permissions permissionsSet").lean();
   const accounts = {};
   for (const r of rows) {
     const grants = staffGrants(r);
@@ -103,7 +103,7 @@ export async function staffOverview(req, res) {
 /** PUT /api/control/staff-permissions/:id { permissions: [key, ...] } sets exactly what the account may do. */
 export async function saveStaff(req, res) {
   if (!mongoose.isValidObjectId(req.params.id)) throw new ApiError(400, "Invalid account.");
-  const doc = await AdminUser.findOne({ _id: req.params.id, role: { $in: ["admin", "blog"] } });
+  const doc = await AdminUser.findOne({ _id: req.params.id, role: { $ne: "superadmin" } });
   if (!doc) throw new ApiError(404, "Account not found.");
   const keys = cleanGrants(doc.role, req.body?.permissions);
   const before = staffGrants(doc);

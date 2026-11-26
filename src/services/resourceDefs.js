@@ -271,7 +271,8 @@ export const RESOURCES = {
     label: "Administrators",
     singular: "administrator",
     model: AdminUser,
-    baseFilter: { role: { $in: ["admin", "blog"] } },
+    /* Every staff account except the developer. Older admins were saved before roles existed and have no role (they are admins). */
+    baseFilter: { role: { $ne: "superadmin" } },
     title: (d) => d.name,
     subtitle: (d) => d.email,
     search: ["name", "email"],

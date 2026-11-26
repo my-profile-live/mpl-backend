@@ -68,7 +68,7 @@ export async function overview(req, res) {
     JobSeeker.countDocuments({}),
     Company.countDocuments({}),
     Affiliate.countDocuments({}),
-    AdminUser.countDocuments({ role: { $in: ["admin", "blog"] } }),
+    AdminUser.countDocuments({ role: { $ne: "superadmin" } }),
     Promise.all([JobSeeker, Company].map((M) => M.countDocuments({ paymentDone: true, planExpiry: { $gt: now } }))),
     Promise.all([JobSeeker, Company].map((M) => M.countDocuments({ paymentDone: true, planExpiry: { $lte: now, $gt: graceStart } }))),
     Promise.all([JobSeeker, Company].map((M) => M.countDocuments({ paymentDone: true, $or: [{ planExpiry: null }, { planExpiry: { $lte: graceStart } }] }))),

@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import mongoose from "mongoose";
 import { saveSetting } from "./settings.js";
+import { constantDefault as fillValue } from "./schemaDefaults.js";
 
 /*
  * Record sync: older records were saved before some fields existed (an admin without a role,
@@ -33,21 +34,6 @@ async function loadAllModels() {
       /* a helper file that is not a model */
     }
   }
-}
-
-/** The value Mongoose would fill in, or undefined when this path should be left alone. */
-function fillValue(schemaType) {
-  if (schemaType.$isSingleNested || schemaType.$isMongooseDocumentArray) return undefined;
-  const d = schemaType.defaultValue;
-  if (d === undefined) return undefined;
-  if (typeof d === "function") {
-    /* Arrays default to an empty list. Any other function makes a value per record (an id, a code, a date): leave it. */
-    if (!schemaType.$isMongooseArray) return undefined;
-    return [];
-  }
-  if (d instanceof Date) return undefined;
-  if (d !== null && typeof d === "object") return JSON.parse(JSON.stringify(d));
-  return d;
 }
 
 function uniquePaths(schema) {

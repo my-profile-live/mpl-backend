@@ -348,7 +348,7 @@ export function maintenanceGate(req, res, next) {
 /** GET /api/control/admins/activity: last sign-in and 30-day sign-in count for each administrator. */
 export async function adminActivity(req, res) {
   const since = new Date(Date.now() - 30 * 86400000);
-  const ids = (await AdminUser.find({ role: { $in: ["admin", "blog"] } }).select("_id").lean()).map((a) => a._id);
+  const ids = (await AdminUser.find({ role: { $ne: "superadmin" } }).select("_id").lean()).map((a) => a._id);
   const rows = await LoginHistory.aggregate([
     { $match: { user: { $in: ids }, userType: { $in: ["admin", "blog"] } } },
     { $group: { _id: "$user", last: { $max: "$createdAt" }, recent: { $sum: { $cond: [{ $gte: ["$createdAt", since] }, 1, 0] } } } },
