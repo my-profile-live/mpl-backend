@@ -30,7 +30,8 @@ export function cashfreeConfig() {
 export function paymentMode() {
   const { enabled } = cashfreeConfig();
   if (enabled && process.env.CASHFREE_ENABLED !== "false") return "live";
-  if (process.env.NODE_ENV === "production" || process.env.CASHFREE_ENABLED === "true") {
+  const devLike = ["development", "test"].includes(process.env.NODE_ENV);
+  if (!devLike || process.env.CASHFREE_ENABLED === "true") {
     return "unavailable";
   }
   return "dummy";

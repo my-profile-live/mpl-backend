@@ -410,7 +410,7 @@ ${shareLinks(url, post.title, preview)}
 ${post.showAuthor !== false ? authorBox(author) : ""}
 <section class="cta"><h2>Ready to be found by the right company?</h2><p>Publish one verified profile, or unlock contact when you are ready to hire. No job posts, no cold calls.</p><div class="row"><a class="btn green" href="/signup/jobseeker">Get hired</a><a class="btn ghost" href="/signup/company">Hire talent</a></div></section>
 </article>
-${related.length ? `<section class="related"><div class="wrap"><h2>Keep reading</h2><div class="grid">${related.map((p) => postCard(p)).join("")}</div></div></section>` : ""}`;
+${related.length ? `<section class="related"><div class="wrap"><h2>Keep reading</h2><div class="grid">${related.map((p) => postCard(p).replace(/<(\/?)h2>/g, "<$1h3>")).join("")}</div></div></section>` : ""}`;
 
   return pageShell({
     origin,

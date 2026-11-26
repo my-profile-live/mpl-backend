@@ -1,7 +1,10 @@
 import mongoose from "mongoose";
+import { twoFactorFields } from "./twoFactorFields.js";
 
 const companySchema = new mongoose.Schema(
   {
+    ...twoFactorFields,
+
     // ── Basic Info ────────────────────────────────────
     companyName: { type: String, required: true, trim: true },
     companyLogo: { type: String, default: null },
@@ -59,6 +62,9 @@ const companySchema = new mongoose.Schema(
       hasSeenWelcome: { type: Boolean, default: false },
 
     lastLoginAt: Date,
+
+    /* Per-account permission overrides set in the control center, for example { candidateSearch: false }. */
+    permissionOverrides: { type: mongoose.Schema.Types.Mixed, default: {} },
   },
   { timestamps: true }
 );

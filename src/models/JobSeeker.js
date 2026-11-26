@@ -1,4 +1,6 @@
 import mongoose from "mongoose";
+import { twoFactorFields } from "./twoFactorFields.js";
+import { cleanRichText } from "../utils/richText.js";
 
 const educationSchema = new mongoose.Schema(
   {
@@ -24,7 +26,8 @@ const employmentSchema = new mongoose.Schema(
     leavingDate: String,
     experience: String,
     salary: String,
-    responsibilities: String,
+    /* Shown to other users as HTML, so it is cleaned on every write. */
+    responsibilities: { type: String, set: cleanRichText },
     state: String,
     district: String,
   },
@@ -33,6 +36,8 @@ const employmentSchema = new mongoose.Schema(
 
 const jobSeekerSchema = new mongoose.Schema(
   {
+    ...twoFactorFields,
+
     // ── Personal ──────────────────────────────────────
     fullName: { type: String, required: true, trim: true },
     /** Public share handle, e.g. himanshu-kapuriya-k7m2. Never the database id. */
@@ -106,6 +111,9 @@ const jobSeekerSchema = new mongoose.Schema(
     referralEligibleAt: { type: Date, default: null },
 
     lastLoginAt: Date,
+
+    /* Per-account permission overrides set in the control center, for example { referral: false }. */
+    permissionOverrides: { type: mongoose.Schema.Types.Mixed, default: {} },
   },
   { timestamps: true }
 );

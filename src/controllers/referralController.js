@@ -21,6 +21,7 @@ export function presentSettings(settings) {
     companyReward: rupees(settings.companyRewardPaise),
     rewardMode: settings.rewardMode,
     eligiblePlanIds: settings.eligiblePlanIds,
+    rewardNeedsMatchingPayment: settings.rewardNeedsMatchingPayment !== false,
   };
 }
 

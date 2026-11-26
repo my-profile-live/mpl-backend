@@ -2,6 +2,8 @@ import { Router } from "express";
 import rateLimit from "express-rate-limit";
 import { validate } from "../middleware/validate.js";
 import { protect } from "../middleware/auth.js";
+import { effectivePermissions } from "../services/permissions.js";
+import * as twoFactor from "../controllers/twoFactorController.js";
 import { uploadLogo, uploadPhoto, fileUrl } from "../middleware/upload.js";
 import {
   companySignupSchema,
@@ -108,6 +110,24 @@ router.post(
   auth.verifyMobileLoginOtp
 );
 router.post("/login/email", loginLimiter, validate(emailLoginSchema), auth.loginWithEmail);
+
+/* Two-factor login (authenticator app). Second sign-in step, and each account's own settings. */
+const codeLimit = (max) => rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, statusCode: 429, message: "Too many attempts. Please wait a few minutes and try again." },
+});
+/* Separate buckets, so changing settings never uses up an office's sign-in attempts. Each account also locks after 5 wrong codes. */
+const twoFactorSignInLimiter = codeLimit(30);
+const twoFactorLimiter = codeLimit(40);
+router.post("/login/2fa", twoFactorSignInLimiter, twoFactor.completeLogin);
+router.get("/2fa/status", protect, twoFactor.status);
+router.post("/2fa/setup", twoFactorLimiter, protect, twoFactor.setup);
+router.post("/2fa/enable", twoFactorLimiter, protect, twoFactor.enable);
+router.post("/2fa/disable", twoFactorLimiter, protect, twoFactor.disable);
+router.post("/2fa/recovery-codes", twoFactorLimiter, protect, twoFactor.newRecoveryCodes);
 router.post("/logout", auth.logout);
 
 /* Password reset */
@@ -129,6 +149,11 @@ router.get("/me", protect, auth.getMe);
 
 /* ✅ NEW — mark signup payment on the authenticated user */
 router.post("/me/complete-payment", protect, auth.completeSignupPayment);
-router.post("/me/start-free-plan", protect, auth.startFreeCompanyPlan);
+
+/* What the signed-in job seeker or company may do, so the dashboard can show locks. */
+router.get("/permissions", protect, (req, res) => {
+  const role = req.user.role;
+  res.json({ success: true, statusCode: 200, data: { permissions: ["jobseeker", "company"].includes(role) ? effectivePermissions(role, req.userDoc) : {} } });
+});
 
 export default router;

@@ -5,7 +5,7 @@ const userTypeEnum = z.enum(["company", "jobseeker"]);
 /* NOTE: validate.js parses req.body directly (no { body } wrapper). */
 export const createSignupOrderSchema = z.object({
   userType: userTypeEnum,
-  planId: z.enum(["1m", "3m", "6m", "12m", "10k"]).optional(),
+  planId: z.string().trim().regex(/^[a-z0-9_-]{1,20}$/).optional(),
   couponCode: z.string().trim().max(40).optional(),
   ref: z.string().trim().max(40).optional(),
   declineCoupon: z.boolean().optional(),

@@ -1,10 +1,12 @@
 import sharp from "sharp";
+import { getSetting } from "../services/settings.js";
 import JobSeeker from "../models/JobSeeker.js";
 import StoredImage from "../models/StoredImage.js";
 import { paidCandidateQuery } from "../utils/candidateVisibility.js";
 import { COMPANY_PLANS, CANDIDATE_PLANS, EXTRA_LEAD_PRICING } from "../data/plans.js";
 import { chargePaise } from "../utils/gst.js";
 import { blogFullText, blogLlmsLines, blogSitemapEntries } from "../utils/blogFeeds.js";
+import { moduleOn } from "../services/modules.js";
 
 const PAGE_SIZE = 10000;
 
@@ -110,14 +112,20 @@ export function crawlerGraph(origin, ...pages) {
 }
 
 function staticPages(origin) {
+  /* A page switched to noindex, left out of the sitemap, or set to "coming soon" in the control center is not listed. */
+  const seo = getSetting("seo").pages || {};
+  const soon = getSetting("comingSoon").pages || {};
+  const extras = (getSetting("sitemap").extra || []).map((e) => urlEntry(`${origin}${e.path}`, null, String(e.priority || "0.5")));
+  const listed = (path) => seo[path]?.sitemap !== false && seo[path]?.robots !== "noindex" && soon[path]?.enabled !== true;
   return [
+
     urlEntry(`${origin}/`, null, "1.0"),
     urlEntry(`${origin}/about`, null, "0.7"),
     urlEntry(`${origin}/pricing`, null, "0.6"),
     urlEntry(`${origin}/faq`, null, "0.6"),
     urlEntry(`${origin}/contact`, null, "0.5"),
     urlEntry(`${origin}/privacy-policy`, null, "0.3"),
-  ];
+  ].filter((entry, i) => listed(["/", "/about", "/pricing", "/faq", "/contact", "/privacy-policy"][i])).concat(extras);
 }
 
 function inrFromPaise(paise) {
@@ -315,14 +323,16 @@ ${HOME_FAQS.map(([question, answer]) => `<h3>${question}</h3><p>${answer}</p>`).
 
 export async function sitemapIndex(req, res) {
   const origin = siteOrigin();
-  const total = await JobSeeker.countDocuments(listed());
+  const map = getSetting("sitemap");
+  const withPeople = map.includeProfiles !== false;
+  const total = withPeople ? await JobSeeker.countDocuments(listed()) : 0;
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   if (pages === 1) {
-    const people = await JobSeeker.find(listed()).select("publicSlug updatedAt").sort({ _id: 1 }).lean();
+    const people = withPeople ? await JobSeeker.find(listed()).select("publicSlug updatedAt").sort({ _id: 1 }).lean() : [];
     const body = [
       ...staticPages(origin),
-      ...(await blogSitemapEntries(origin)),
+      ...(map.includeBlog !== false && moduleOn("blog") ? await blogSitemapEntries(origin) : []),
       ...people.map((person) => urlEntry(`${origin}/${person.publicSlug}`, person.updatedAt, "0.8")),
     ].join("");
     res.set("Content-Type", "application/xml; charset=utf-8");
@@ -372,7 +382,7 @@ async function buildLlmsLines(origin) {
     markdownLink("About", `${origin}/about`, "Goals and vision of My Profile Live, operated from Surat"),
     markdownLink("Plans and pricing", `${origin}/pricing`, "Company and job seeker plans, lead counts, and GST"),
     markdownLink("FAQ", `${origin}/faq`, "How private contact, trials, and unlock work"),
-    markdownLink("Blog", `${origin}/blog`, "Hiring and career articles"),
+    ...(moduleOn("blog") ? [markdownLink("Blog", `${origin}/blog`, "Hiring and career articles")] : []),
     markdownLink("Full text for AI tools", `${origin}/llms-full.txt`, "This file plus the FAQ and every blog article in full"),
     markdownLink("Contact", `${origin}/contact`, "NILKANTH ENTERPRISE office in Surat"),
     markdownLink("Privacy policy", `${origin}/privacy-policy`, "How My Profile Live handles personal information"),
@@ -426,7 +436,7 @@ function withBlog(lines, blogLines) {
 
 export async function llmsTxt(req, res) {
   const origin = siteOrigin();
-  const lines = withBlog(await buildLlmsLines(origin), await blogLlmsLines(origin));
+  const lines = withBlog(await buildLlmsLines(origin), (moduleOn("blog") ? await blogLlmsLines(origin) : []));
   res.set("Content-Type", "text/plain; charset=utf-8");
   res.set("Cache-Control", "public, max-age=120");
   res.set("Cloudflare-CDN-Cache-Control", "max-age=120");
@@ -436,9 +446,9 @@ export async function llmsTxt(req, res) {
 /** llms-full.txt: everything in llms.txt, the FAQ, and the full text of every blog article. */
 export async function llmsFullTxt(req, res) {
   const origin = siteOrigin();
-  const base = withBlog(await buildLlmsLines(origin), await blogLlmsLines(origin));
+  const base = withBlog(await buildLlmsLines(origin), (moduleOn("blog") ? await blogLlmsLines(origin) : []));
   const faq = ["## FAQ", "", ...HOME_FAQS.flatMap(([q, a]) => [`### ${q}`, a, ""])];
-  const articles = await blogFullText(origin);
+  const articles = moduleOn("blog") ? await blogFullText(origin) : "";
   res.set("Content-Type", "text/plain; charset=utf-8");
   res.set("Cache-Control", "public, max-age=300");
   res.send([...base, ...faq, articles].join("\n"));
@@ -447,7 +457,8 @@ export async function llmsFullTxt(req, res) {
 export async function sitemapPage(req, res) {
   const page = Math.max(1, Number(String(req.params.page).replace(".xml", "")) || 1);
   const origin = siteOrigin();
-  const people = await JobSeeker.find(listed())
+  const map = getSetting("sitemap");
+  const people = map.includeProfiles === false ? [] : await JobSeeker.find(listed())
     .select("publicSlug updatedAt")
     .sort({ _id: 1 })
     .skip((page - 1) * PAGE_SIZE)
@@ -456,7 +467,7 @@ export async function sitemapPage(req, res) {
 
   const entries = people.map((person) => urlEntry(`${origin}/${person.publicSlug}`, person.updatedAt, "0.8"));
   if (page === 1) {
-    entries.unshift(...staticPages(origin), ...(await blogSitemapEntries(origin)));
+    entries.unshift(...staticPages(origin), ...(map.includeBlog !== false && moduleOn("blog") ? await blogSitemapEntries(origin) : []));
   }
   res.set("Content-Type", "application/xml; charset=utf-8");
   res.send(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">${entries.join("")}</urlset>`);

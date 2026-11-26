@@ -4,6 +4,7 @@ import { safeEqualString } from "../utils/secureCompare.js";
 import JobSeeker from "../models/JobSeeker.js";
 import Company from "../models/Company.js";
 import AdminUser from "../models/AdminUser.js";
+import { assertStaffSignInOpen } from "../services/modules.js";
 import Affiliate from "../models/Affiliate.js";
 import PendingSignup from "../models/PendingSignup.js";
 import LoginOtp from "../models/LoginOtp.js";
@@ -24,6 +25,11 @@ import {
   calcJobSeekerCompletion,
 } from "../utils/profileCompletion.js";
 import SignupPayment from "../models/SignupPayment.js";
+import LoginHistory from "../models/LoginHistory.js";
+import { getSetting } from "../services/settings.js";
+import { staffGrants } from "../services/staffPermissions.js";
+import { twoFactorChallenge } from "../services/twoFactor.js";
+import { TWO_FACTOR_SECRET_KEYS } from "../models/twoFactorFields.js";
 import Subscription from "../models/Subscription.js";
 import { getPlanById, DEFAULT_FREE_PLAN_ID } from "../data/plans.js";
 import { computePlanState } from "../constants/plans.js";
@@ -37,6 +43,17 @@ import { attachReferral, markReferralEligible, rewardReferrer } from "../utils/r
 const MODEL = { jobseeker: JobSeeker, company: Company };
 const EMAIL_FIELD = { jobseeker: "email", company: "companyEmail" };
 const EMAIL_OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes
+/* SECURITY: per-code guess limit, so a code cannot be brute-forced from many IP addresses. */
+const MAX_OTP_ATTEMPTS = 5;
+
+async function failSignupOtp(pending, message) {
+  const updated = await PendingSignup.findOneAndUpdate({ _id: pending._id }, { $inc: { otpAttempts: 1 } }, { new: true });
+  if (!updated || updated.otpAttempts >= MAX_OTP_ATTEMPTS) {
+    await PendingSignup.deleteOne({ _id: pending._id });
+    throw new ApiError(429, "Too many wrong codes. Please start the signup again.");
+  }
+  throw new ApiError(400, message);
+}
 
 const DUMMY_PASSWORD_HASH = bcrypt.hashSync("mpl-invalid-login-placeholder", 10);
 
@@ -60,6 +77,7 @@ function stripSensitive(doc) {
   if (!doc) return null;
   const obj = doc.toObject ? doc.toObject() : { ...doc };
   delete obj.passwordHash;
+  for (const key of TWO_FACTOR_SECRET_KEYS) delete obj[key];
   delete obj.__v;
   return obj;
 }
@@ -76,6 +94,50 @@ function stripSensitive(doc) {
 function getPlanStatus(userDoc) {
   return computePlanState(userDoc).status;
 }
+/** New sign-ups can be paused for job seekers or companies from the control center. */
+function assertRegistrationOpen(userType) {
+  const reg = getSetting("registration");
+  const open = userType === "company" ? reg.companiesOpen !== false : reg.jobseekersOpen !== false;
+  if (!open) throw new ApiError(503, reg.message || "Sign-ups are paused for now.");
+}
+
+/** A suspended account cannot sign in. The control center switches accounts on and off. */
+function assertAccountOpen(userType, user) {
+  const blocked = userType === "jobseeker" ? user.status === "Inactive" : userType === "company" ? user.status === "Suspended" : false;
+  if (blocked) throw new ApiError(403, "This account has been suspended. Please contact support.");
+}
+
+function recordLogin(req, userType, user) {
+  LoginHistory.create({
+    userType,
+    user: user._id,
+    ip: String(req.ip || "").replace(/^::ffff:/, ""),
+    userAgent: String(req.headers["user-agent"] || "").slice(0, 200),
+  }).catch(() => {});
+}
+
+/** The session handed out once every check has passed. Used by the password, mobile-code and two-factor steps. */
+export async function completeSignIn(req, userType, doc) {
+  assertAccountOpen(userType, doc);
+  if (userType === "admin" || userType === "blog") {
+    if (doc.active === false || doc.role === "superadmin") throw new ApiError(401, "Invalid email or password.");
+    const role = doc.role === "blog" ? "blog" : "admin";
+    assertStaffSignInOpen(role);
+    recordLogin(req, role, doc);
+    return staffSession(role, doc);
+  }
+  if (userType === "agent") {
+    if (doc.active === false) throw new ApiError(401, "Invalid email or password.");
+    recordLogin(req, "agent", doc);
+    return staffSession("agent", doc);
+  }
+  doc.lastLoginAt = new Date();
+  if (userType === "company") promoteVerifiedCompany(doc);
+  await doc.save();
+  recordLogin(req, userType, doc);
+  return issueSession(userType, doc);
+}
+
 function staffSession(userType, doc) {
   const token = signToken({ id: doc._id.toString(), role: userType });
   const profile = {
@@ -89,6 +151,7 @@ function staffSession(userType, doc) {
     discountPercent: doc.discountPercent || 0,
     commissionPercent: doc.commissionPercent || 0,
     paymentDone: true,
+    permissions: userType === "admin" || userType === "blog" ? staffGrants(doc) : [],
   };
   return {
     token,
@@ -193,6 +256,7 @@ async function logFreePlanSubscription(userType, userDoc) {
 /* ───────────────────────── SIGNUP ───────────────────────── */
 
 export const signupCompany = asyncHandler(async (req, res) => {
+  assertRegistrationOpen("company");
   const body = req.body;
 
   if (!req.file) {
@@ -336,6 +400,7 @@ export const signupCompany = asyncHandler(async (req, res) => {
 });
 
 export const signupJobSeeker = asyncHandler(async (req, res) => {
+  assertRegistrationOpen("jobseeker");
   const body = req.body;
 
   const lowerEmail = body.email.toLowerCase();
@@ -476,6 +541,10 @@ export const verifySignupOtp = asyncHandler(async (req, res) => {
       "This signup session has expired. Please sign up again."
     );
   }
+  if ((pending.otpAttempts || 0) >= MAX_OTP_ATTEMPTS) {
+    await PendingSignup.deleteOne({ _id: pending._id });
+    throw new ApiError(429, "Too many wrong codes. Please start the signup again.");
+  }
 
   /* ─── Verify MOBILE ─── */
   if (channel === "mobile") {
@@ -498,7 +567,7 @@ export const verifySignupOtp = asyncHandler(async (req, res) => {
       }
     }
 
-    if (!ok) throw new ApiError(400, "Invalid or expired mobile OTP.");
+    if (!ok) await failSignupOtp(pending, "Invalid or expired mobile OTP.");
 
     pending.mobileVerified = true;
 
@@ -537,7 +606,11 @@ export const verifySignupOtp = asyncHandler(async (req, res) => {
     }
 
     if (!isDummyOtp(otp)) {
-      await verifyEmailOtp(otp, pending.emailOtpHash, pending.emailOtpExpires);
+      try {
+        await verifyEmailOtp(otp, pending.emailOtpHash, pending.emailOtpExpires);
+      } catch (err) {
+        await failSignupOtp(pending, err.message || "Invalid OTP.");
+      }
     }
 
     pending.emailVerified = true;
@@ -700,6 +773,10 @@ export const verifyMobileLoginOtp = asyncHandler(async (req, res) => {
   if (!pendingLogin) {
     throw new ApiError(400, "Please request an OTP first.");
   }
+  if ((pendingLogin.attempts || 0) >= MAX_OTP_ATTEMPTS) {
+    await LoginOtp.deleteMany({ userType, mobile: e164 });
+    throw new ApiError(429, "Too many wrong codes. Please request a new OTP.");
+  }
 
   let ok = false;
   if (isDummyOtp(otp)) {
@@ -716,21 +793,29 @@ export const verifyMobileLoginOtp = asyncHandler(async (req, res) => {
     }
   }
 
-  if (!ok) throw new ApiError(400, "Invalid or expired OTP.");
+  if (!ok) {
+    const updated = await LoginOtp.findOneAndUpdate({ _id: pendingLogin._id }, { $inc: { attempts: 1 } }, { new: true });
+    if (!updated || updated.attempts >= MAX_OTP_ATTEMPTS) {
+      await LoginOtp.deleteMany({ userType, mobile: e164 });
+      throw new ApiError(429, "Too many wrong codes. Please request a new OTP.");
+    }
+    throw new ApiError(400, "Invalid or expired OTP.");
+  }
 
   const Model = MODEL[userType];
   const user = await Model.findOne({ mobileNumber });
   if (!user)
     throw new ApiError(404, "No account found with this mobile number.");
 
-  user.lastLoginAt = new Date();
-  if (userType === "company") promoteVerifiedCompany(user);
-  await user.save();
-
+  assertAccountOpen(userType, user);
   await LoginOtp.deleteMany({ userType, mobile: e164 });
 
+  if (user.totpEnabled) {
+    return res.json(new ApiResponse(200, twoFactorChallenge(userType, user), "Enter the code from your authenticator app."));
+  }
+
   return res.json(
-    new ApiResponse(200, issueSession(userType, user), "Logged in.")
+    new ApiResponse(200, await completeSignIn(req, userType, user), "Logged in.")
   );
 });
 
@@ -757,8 +842,12 @@ export const loginWithEmail = asyncHandler(async (req, res) => {
     const admin = await AdminUser.findOne({ email: lower }).select("+passwordHash");
     if (admin) {
       const adminMatch = await bcrypt.compare(password, admin.passwordHash);
-      if (!adminMatch || admin.active === false) throw new ApiError(401, "Invalid email or password.");
-      return res.json(new ApiResponse(200, staffSession(admin.role === "blog" ? "blog" : "admin", admin), "Logged in."));
+      /* The developer account signs in through the control center only. */
+      if (!adminMatch || admin.active === false || admin.role === "superadmin") throw new ApiError(401, "Invalid email or password.");
+      const staffType = admin.role === "blog" ? "blog" : "admin";
+      assertStaffSignInOpen(staffType);
+      if (admin.totpEnabled) return res.json(new ApiResponse(200, twoFactorChallenge(staffType, admin), "Enter the code from your authenticator app."));
+      return res.json(new ApiResponse(200, await completeSignIn(req, staffType, admin), "Logged in."));
     }
 
     const agent = await Affiliate.findOne({
@@ -766,8 +855,9 @@ export const loginWithEmail = asyncHandler(async (req, res) => {
     }).select("+passwordHash");
     if (agent) {
       const agentMatch = await bcrypt.compare(password, agent.passwordHash);
-      if (!agentMatch) throw new ApiError(401, "Invalid email or password.");
-      return res.json(new ApiResponse(200, staffSession("agent", agent), "Logged in."));
+      if (!agentMatch || agent.active === false) throw new ApiError(401, "Invalid email or password.");
+      if (agent.totpEnabled) return res.json(new ApiResponse(200, twoFactorChallenge("agent", agent), "Enter the code from your authenticator app."));
+      return res.json(new ApiResponse(200, await completeSignIn(req, "agent", agent), "Logged in."));
     }
 
     await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
@@ -776,13 +866,14 @@ export const loginWithEmail = asyncHandler(async (req, res) => {
 
   const match = await bcrypt.compare(password, user.passwordHash);
   if (!match) throw new ApiError(401, "Invalid email or password.");
+  assertAccountOpen(userType, user);
 
-  user.lastLoginAt = new Date();
-  if (userType === "company") promoteVerifiedCompany(user);
-  await user.save();
+  if (user.totpEnabled) {
+    return res.json(new ApiResponse(200, twoFactorChallenge(userType, user), "Enter the code from your authenticator app."));
+  }
 
   return res.json(
-    new ApiResponse(200, issueSession(userType, user), "Logged in.")
+    new ApiResponse(200, await completeSignIn(req, userType, user), "Logged in.")
   );
 });
 
@@ -954,6 +1045,7 @@ function asTrimmedString(value, label) {
 }
 
 export const checkCompanyUniqueness = asyncHandler(async (req, res) => {
+  assertRegistrationOpen("company");
   const body = req.body || {};
   body.panNumber = asTrimmedString(body.panNumber, "panNumber");
   body.gstNumber = asTrimmedString(body.gstNumber, "gstNumber");
@@ -1106,6 +1198,7 @@ export const checkCompanyUniqueness = asyncHandler(async (req, res) => {
  * Returns 200 { ok, checked } or 409 { details: [{path, message}] }
  */
 export const checkJobSeekerUniqueness = asyncHandler(async (req, res) => {
+  assertRegistrationOpen("jobseeker");
   const body = req.body || {};
   const details = [];
   const checked = [];
@@ -1183,35 +1276,8 @@ export const checkJobSeekerUniqueness = asyncHandler(async (req, res) => {
 
 /* ─────────────────── COMPLETE SIGNUP PAYMENT ─────────────────── */
 
-/** Welcome plan is free for 3 months. No Cashfree order is created. */
-export const startFreeCompanyPlan = asyncHandler(async (req, res) => {
-  const role = req.user?.role;
-  if (role !== "company" && role !== "jobseeker") {
-    throw new ApiError(403, "This plan is for company and job seeker accounts.");
-  }
-  const Model = MODEL[role];
-  const user = await Model.findById(req.user._id || req.user.id);
-  if (!user) throw new ApiError(404, "Account not found.");
-  if (user.paymentDone) {
-    return res.json(
-      new ApiResponse(200, { profile: stripSensitive(user), alreadyPaid: true }, "Plan already active.")
-    );
-  }
-  const plan = getPlanById(role, DEFAULT_FREE_PLAN_ID);
-  if (!plan) throw new ApiError(500, "The free plan is not configured.");
-  const now = new Date();
-  user.currentPlan = plan.id;
-  user.planExpiry = new Date(now.getTime() + plan.days * 24 * 60 * 60 * 1000);
-  user.leadsRemaining = plan.leads;
-  user.paymentDone = true;
-  user.paymentAmount = 0;
-  user.paymentAt = now;
-  user.paymentId = `free-${user._id}`;
-  await user.save();
-  return res.json(
-    new ApiResponse(200, { profile: stripSensitive(user), paymentId: user.paymentId }, "Trial started.")
-  );
-});
+/* SECURITY: the old "start free plan" endpoint marked any signed-in account as paid with no payment.
+   It was removed. Every plan, including the welcome plan, now goes through a verified payment. */
 
 export const completeSignupPayment = asyncHandler(async (req, res) => {
   const { paymentId } = req.body;

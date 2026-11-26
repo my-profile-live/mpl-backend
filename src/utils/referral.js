@@ -4,6 +4,7 @@ import Affiliate from "../models/Affiliate.js";
 import Referral from "../models/Referral.js";
 import ReferralSettings from "../models/ReferralSettings.js";
 import { creditWallet, debitWallet } from "./wallet.js";
+import { moduleOn } from "../services/modules.js";
 
 const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const CODE_RE = /^[A-Z0-9]{6,12}$/;
@@ -78,6 +79,7 @@ export async function markReferralEligible(user, userType, planId) {
 /** Called right after a new account is created with a referral code. Never throws. */
 export async function attachReferral({ code, userType, user }) {
   try {
+    if (!moduleOn("referrals")) return null; // switched off in the console: no new referrals
     const clean = cleanCode(code);
     if (!clean) return null;
     const referrer = await JobSeeker.findOne({ referralCode: clean, referralEligible: true });
@@ -113,6 +115,7 @@ export async function attachReferral({ code, userType, user }) {
 export async function rewardReferrer({ userType, user, planId, cashPaise, paymentRef }) {
   try {
     if (!(Number(cashPaise) > 0)) return null;
+    if (!moduleOn("referrals")) return null; // switched off in the console: no rewards while off
     const settings = await getReferralSettings();
     if (!settings.enabled) return null;
 
@@ -125,6 +128,7 @@ export async function rewardReferrer({ userType, user, planId, cashPaise, paymen
 
     const rewardPaise = userType === "company" ? settings.companyRewardPaise : settings.jobseekerRewardPaise;
     if (!(rewardPaise > 0)) return null;
+    if (settings.rewardNeedsMatchingPayment !== false && Number(cashPaise) < rewardPaise) return null;
 
     const ref = String(paymentRef || "");
     const key = settings.rewardMode === "every" ? `reward:${referral._id}:${ref}` : `reward:${referral._id}`;

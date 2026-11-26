@@ -9,6 +9,12 @@ if (process.platform === "win32") {
 
 import app from "./src/app.js";
 import { connectDB } from "./src/config/db.js";
+import { startSettings } from "./src/services/settings.js";
+import { loadPlanCatalog } from "./src/services/planCatalog.js";
+import { startHealthJob } from "./src/services/health.js";
+import ErrorLog from "./src/models/ErrorLog.js";
+import { recordBoot } from "./src/controllers/control/opsController.js";
+import { syncRecords } from "./src/services/recordSync.js";
 
 const PORT = process.env.PORT || 5000;
 
@@ -33,6 +39,8 @@ function assertRuntimeSecrets() {
 async function start() {
   assertRuntimeSecrets();
   await connectDB();
+  await startSettings();
+  await loadPlanCatalog().catch((err) => console.error("[plans] Using the built-in plans:", err.message));
   const server = app.listen(PORT, () => {
     console.log(`[server] MPL API running on http://localhost:${PORT}`);
   });
@@ -44,9 +52,20 @@ async function start() {
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
 
+  startHealthJob();
+  recordBoot().catch(() => {});
+  /* Older records get the defaults for fields added since, so the console and the app agree. Only fills gaps.
+     In production it never runs on its own: live records change only when someone presses "Sync records now"
+     (or RECORD_SYNC_ON_START=true is set). Locally it runs at every start. */
+  if (process.env.NODE_ENV !== "production" || process.env.RECORD_SYNC_ON_START === "true") {
+    syncRecords({ reason: "startup" }).catch((err) => console.error("[record-sync] failed:", err.message));
+  }
+
   process.on("unhandledRejection", (err) => {
     console.error("[server] Unhandled rejection:", err);
-    server.close(() => process.exit(1));
+    ErrorLog.create({ kind: "unhandled", message: String(err?.message || err).slice(0, 300), stack: String(err?.stack || "").slice(0, 1500) })
+      .catch(() => {})
+      .finally(() => server.close(() => process.exit(1)));
   });
 }
 

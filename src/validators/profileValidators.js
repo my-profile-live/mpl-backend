@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { websiteField } from "../utils/website.js";
 import { dobError, officeTimingError } from "../utils/profileFields.js";
 
 /* Both update schemas are fully .partial() - PATCH-style updates where the
@@ -15,7 +16,7 @@ export const updateJobSeekerSchema = z
     state: z.string(),
     district: z.string(),
     city: z.string(),
-    pinCode: z.string().regex(/^\d{6}$/),
+    pinCode: z.string().regex(/^\d{6}$/, "PIN code must be exactly 6 digits"),
     currentJobTitle: z.string(),
     currentCompany: z.string(),
     totalExperience: z.string(),
@@ -27,10 +28,10 @@ export const updateJobSeekerSchema = z
     preferredJobState: z.string(),
     preferredJobCity: z.string(),
     jobType: z.string(),
-    wfh: z.enum(["Yes", "No", "Hybrid"]),
+    wfh: z.enum(["Yes", "No", "Hybrid"], { error: "Choose Yes, No or Hybrid" }),
     languagesKnown: z.array(z.string()),
-    employmentHistory: z.array(z.record(z.any())),
-    education: z.array(z.record(z.any())),
+    employmentHistory: z.array(z.record(z.string(), z.any())),
+    education: z.array(z.record(z.string(), z.any())),
     skills: z.array(z.string()),
     hobbies: z.array(z.string()),
     willingToTravel: z.boolean(),
@@ -54,21 +55,7 @@ export const updateCompanySchema = z
     companyName: z.string().min(1),
     companyType: z.string(),
     industry: z.string(),
-    website: z
-      .string()
-      .trim()
-      .refine(
-        (value) => {
-          if (!value) return true;
-          try {
-            const url = new URL(value);
-            return url.protocol === "http:" || url.protocol === "https:";
-          } catch {
-            return false;
-          }
-        },
-        "Enter a valid URL starting with http:// or https://"
-      ),
+    website: websiteField(),
     gstNumber: z.string(),
     cinNumber: z.string(),
     contactPersonName: z.string(),
@@ -77,7 +64,7 @@ export const updateCompanySchema = z
     state: z.string(),
     district: z.string(),
     city: z.string(),
-    pinCode: z.string().regex(/^\d{6}$/),
+    pinCode: z.string().regex(/^\d{6}$/, "PIN code must be exactly 6 digits"),
     companyDescription: z.string(),
     yearOfEstablishment: z.string(),
     numberOfEmployees: z.string(),
@@ -100,11 +87,11 @@ export const updateCompanySchema = z
   });
 
 export const changePasswordSchema = z.object({
-  currentPassword: z.string().min(1),
+  currentPassword: z.string().min(1, "Current password is required"),
   newPassword: z
     .string()
-    .min(8)
-    .regex(/[a-z]/)
-    .regex(/[A-Z]/)
-    .regex(/[0-9]/),
+    .min(8, "Must be at least 8 characters")
+    .regex(/[a-z]/, "Must contain a lowercase letter")
+    .regex(/[A-Z]/, "Must contain an uppercase letter")
+    .regex(/[0-9]/, "Must contain a number"),
 });

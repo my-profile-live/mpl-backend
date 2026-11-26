@@ -8,6 +8,7 @@ import { ApiResponse } from "../utils/ApiResponse.js";
 import { cancelReferral, getReferralSettings } from "../utils/referral.js";
 import { creditWallet, debitWallet, walletSummary } from "../utils/wallet.js";
 import { presentSettings, presentTxn } from "./referralController.js";
+import { getPlanById } from "../data/plans.js";
 
 const rupees = (paise) => Math.round(Number(paise) || 0) / 100;
 const escapeRegex = (text) => String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -51,6 +52,9 @@ function dayRange(query) {
 /** Builds the Mongo filter for the referral list from the admin's filters. */
 async function referralFilter(query) {
   const filter = {};
+  if (query.status && query.status !== "all" && !["pending", "successful", "cancelled"].includes(query.status)) {
+    throw new ApiError(400, "Status must be pending, successful or cancelled.");
+  }
   if (["pending", "successful", "cancelled"].includes(query.status)) filter.status = query.status;
   if (["jobseeker", "company"].includes(query.type)) filter.referredType = query.type;
   const range = dayRange(query);
@@ -266,6 +270,7 @@ export async function adjustWallet(req, res) {
   const user = await JobSeeker.findById(req.params.userId).select("_id referralEligible").lean();
   if (!user) throw new ApiError(404, "Account not found.");
   const type = req.body.type === "debit" ? "debit" : req.body.type === "credit" ? "credit" : "";
+  if (!/^\d+(\.\d{1,2})?$/.test(String(req.body.amount ?? "").trim())) throw new ApiError(400, "Enter the amount in rupees with at most 2 decimals, for example 125 or 125.50.");
   const amountPaise = Math.round(Number(req.body.amount) * 100);
   const note = String(req.body.note || "").trim().slice(0, 200);
   if (!type) throw new ApiError(400, "Choose credit or debit.");
@@ -295,11 +300,13 @@ export async function updateSettings(req, res) {
   const settings = await getReferralSettings();
   const body = req.body || {};
   const asPaise = (value, label) => {
+    if (value === "" || value === null || (typeof value === "string" && !value.trim())) throw new ApiError(400, `${label} is required.`);
     const paise = Math.round(Number(value) * 100);
     if (!Number.isFinite(paise) || paise < 0 || paise > 1000000) throw new ApiError(400, `${label} must be between ₹0 and ₹10,000.`);
     return paise;
   };
   if (body.enabled !== undefined) settings.enabled = Boolean(body.enabled);
+  if (body.rewardNeedsMatchingPayment !== undefined) settings.rewardNeedsMatchingPayment = Boolean(body.rewardNeedsMatchingPayment);
   if (body.jobseekerReward !== undefined) settings.jobseekerRewardPaise = asPaise(body.jobseekerReward, "Employee reward");
   if (body.companyReward !== undefined) settings.companyRewardPaise = asPaise(body.companyReward, "Company reward");
   if (body.rewardMode !== undefined) {
@@ -307,7 +314,7 @@ export async function updateSettings(req, res) {
     settings.rewardMode = body.rewardMode;
   }
   if (body.eligiblePlanIds !== undefined) {
-    const ids = [...new Set((Array.isArray(body.eligiblePlanIds) ? body.eligiblePlanIds : []).map(String))].filter((id) => ["3m", "6m", "12m"].includes(id));
+    const ids = [...new Set((Array.isArray(body.eligiblePlanIds) ? body.eligiblePlanIds : []).map(String))].filter((id) => id !== "1m" && getPlanById("jobseeker", id));
     if (!ids.length) throw new ApiError(400, "Choose at least one plan that unlocks referring.");
     settings.eligiblePlanIds = ids;
   }

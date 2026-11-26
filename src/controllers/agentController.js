@@ -4,12 +4,16 @@ import AffiliateAttribution from "../models/AffiliateAttribution.js";
 import { ApiError } from "../utils/ApiError.js";
 import { ApiResponse } from "../utils/ApiResponse.js";
 import { signToken } from "../utils/jwt.js";
+import { twoFactorChallenge } from "../services/twoFactor.js";
 import { couponIsOpen } from "../utils/couponPricing.js";
+
+/* Keeps login timing the same for unknown and known agent IDs. */
+const DUMMY_HASH = bcrypt.hashSync("mpl-invalid-agent-login", 10);
 
 export async function publicLink(req, res) {
   const code = String(req.params.code || "").trim().toLowerCase();
   const affiliate = await Affiliate.findOne({ shortCode: code }).populate("coupon");
-  if (!affiliate) throw new ApiError(404, "This link is not active.");
+  if (!affiliate || affiliate.active === false) throw new ApiError(404, "This link is not active.");
   const coupon = affiliate.linkType !== "referral" && affiliate.coupon && couponIsOpen(affiliate.coupon)
     ? affiliate.coupon
     : null;
@@ -25,9 +29,11 @@ export async function login(req, res) {
   const loginId = String(req.body.loginId || "").trim().toLowerCase();
   const password = String(req.body.password || "");
   const agent = await Affiliate.findOne({ loginId }).select("+passwordHash");
-  if (!agent || !(await bcrypt.compare(password, agent.passwordHash))) {
+  const passwordOk = await bcrypt.compare(password, agent?.passwordHash || DUMMY_HASH);
+  if (!agent || agent.active === false || !passwordOk) {
     throw new ApiError(401, "Invalid agent login.");
   }
+  if (agent.totpEnabled) return res.json(new ApiResponse(200, twoFactorChallenge("agent", agent), "Enter the code from your authenticator app."));
   const token = signToken({ id: agent._id.toString(), role: "agent" });
   res.json(new ApiResponse(200, {
     token,

@@ -10,6 +10,8 @@ export function paidCandidateQuery(now = new Date()) {
     paymentDone: true,
     paymentAmount: { $gte: MIN_PUBLIC_PAYMENT_RUPEES },
     status: { $ne: "Inactive" },
+    /* An account can be hidden from company searches from the control center. */
+    "permissionOverrides.searchable": { $ne: false },
     currentPlan: { $type: "string", $ne: "" },
     planExpiry: { $gt: now },
   };

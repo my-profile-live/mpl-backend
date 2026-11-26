@@ -4,3 +4,10 @@ uploads/*
 !uploads/.gitkeep
 *.log
 .DS_Store
+
+# Claude Code skills installed locally (security-audit, qaskills). Never commit.
+.claude/skills/
+
+# Database backups and one-time secrets created by the control center. Never commit.
+backups/
+.superadmin-*

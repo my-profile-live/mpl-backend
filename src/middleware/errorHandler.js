@@ -1,4 +1,5 @@
 import { ApiError } from "../utils/ApiError.js";
+import ErrorLog from "../models/ErrorLog.js";
 
 export function notFoundHandler(req, res, next) {
   next(new ApiError(404, `Route not found: ${req.method} ${req.originalUrl}`));
@@ -17,7 +18,11 @@ export function errorHandler(err, req, res, next) {
   if (err.code === 11000) {
     statusCode = 409;
     const field = Object.keys(err.keyPattern || {})[0] || "field";
-    message = `An account with this ${field} already exists.`;
+    message =
+      field === "code" ? "This code is already in use."
+      : field === "shortCode" ? "This short link is already in use."
+      : field === "loginId" ? "This login id is already taken."
+      : `An account with this ${field} already exists.`;
   }
   // Mongoose bad ObjectId — do not echo the raw value back to the client.
   if (err.name === "CastError") {
@@ -30,6 +35,15 @@ export function errorHandler(err, req, res, next) {
 
   if (!err.isOperational || statusCode >= 500) {
     console.error("[unhandled error]", err);
+    /* Kept for the control center. Query strings, headers and bodies are not stored. */
+    ErrorLog.create({
+      kind: "server",
+      message: String(err?.message || "Error").slice(0, 300),
+      stack: String(err?.stack || "").slice(0, 1500),
+      method: req.method,
+      path: String(req.originalUrl || req.url).split("?")[0].slice(0, 160),
+      statusCode,
+    }).catch(() => {});
   }
 
   if (!err.isOperational && statusCode >= 500) {

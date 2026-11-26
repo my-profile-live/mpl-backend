@@ -4,7 +4,9 @@ import JobSeeker from "../models/JobSeeker.js";
 import Company from "../models/Company.js";
 import AdminUser from "../models/AdminUser.js";
 import Affiliate from "../models/Affiliate.js";
+import ControlSession from "../models/ControlSession.js";
 import { dropExpiredCredits } from "../constants/plans.js";
+import { blogManagersOn } from "../services/modules.js";
 
 /**
  * Verifies the Bearer JWT and attaches:
@@ -29,7 +31,7 @@ export async function protect(req, res, next) {
     throw new ApiError(401, "Invalid or expired token.");
   }
 
-  const models = { company: Company, jobseeker: JobSeeker, admin: AdminUser, blog: AdminUser, agent: Affiliate };
+  const models = { company: Company, jobseeker: JobSeeker, admin: AdminUser, blog: AdminUser, superadmin: AdminUser, agent: Affiliate };
   const Model = models[decoded.role];
   if (!Model) throw new ApiError(401, "Invalid or expired token.");
 
@@ -37,9 +39,26 @@ export async function protect(req, res, next) {
   if (!doc) throw new ApiError(401, "Account no longer exists.");
 
   /* Staff tokens must match the account's role, and a switched-off account stops working at once. */
-  if (decoded.role === "admin" || decoded.role === "blog") {
-    const actual = doc.role === "blog" ? "blog" : "admin";
+  if (decoded.role === "admin" || decoded.role === "blog" || decoded.role === "superadmin") {
+    const actual = doc.role === "blog" ? "blog" : doc.role === "superadmin" ? "superadmin" : "admin";
     if (actual !== decoded.role || doc.active === false) throw new ApiError(401, "Invalid or expired token.");
+    /* Blog or Blog managers switched off in the console: blog managers are signed out on their next request. */
+    if (decoded.role === "blog" && !blogManagersOn()) throw new ApiError(401, "Blog manager access is switched off right now.");
+  }
+
+  /* A control-center login is also a server-side session, so it can be ended from the server at any time. */
+  if (decoded.role === "superadmin") {
+    const session = decoded.sid ? await ControlSession.findById(decoded.sid).lean() : null;
+    if (!session || session.revokedAt || String(session.admin) !== String(doc._id) || new Date(session.expiresAt) < new Date()) {
+      throw new ApiError(401, "Your control center session has ended. Please sign in again.");
+    }
+    req.controlSessionId = decoded.sid;
+  }
+
+  if (decoded.role === "agent" && doc.active === false) throw new ApiError(401, "Invalid or expired token.");
+  /* A suspended job seeker or company is stopped on every request, not just at login. */
+  if ((decoded.role === "jobseeker" && doc.status === "Inactive") || (decoded.role === "company" && doc.status === "Suspended")) {
+    throw new ApiError(403, "This account has been suspended. Please contact support.");
   }
 
   if (doc.passwordChangedAt && decoded.iat < Math.floor(new Date(doc.passwordChangedAt).getTime() / 1000)) {

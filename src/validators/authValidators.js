@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { websiteField } from "../utils/website.js";
 import {
   COMPANY_TYPES,
   INDUSTRIES,
@@ -75,23 +76,12 @@ export const companySignupSchema = z.object({
     .min(2, "Company name must be at least 2 characters")
     .max(200, "Company name too long"),
 
-  companyType: z.enum(COMPANY_TYPES, {
-    errorMap: () => ({ message: "Please select a valid company type" }),
-  }),
+  companyType: z.enum(COMPANY_TYPES, { error: "Please select a valid company type" }),
 
-  industry: z.enum(INDUSTRIES, {
-    errorMap: () => ({ message: "Please select a valid industry" }),
-  }),
+  industry: z.enum(INDUSTRIES, { error: "Please select a valid industry" }),
 
-  website: z
-    .string()
-    .trim()
-    .optional()
-    .or(z.literal(""))
-    .refine(
-      (v) => !v || /^https?:\/\/.+\..+/.test(v),
-      "Enter a valid URL (starting with http:// or https://)"
-    ),
+  /* Optional. "www.company.com" is accepted and saved as "https://www.company.com". */
+  website: websiteField(),
 
   panNumber: z
     .string()
@@ -185,7 +175,10 @@ export const companySignupSchema = z.object({
     .string()
     .trim()
     .min(1, "Office timing is required")
-    .refine((v) => !officeTimingError(v), (v) => ({ message: officeTimingError(v) })),
+    .superRefine((v, ctx) => {
+      const message = officeTimingError(v);
+      if (message) ctx.addIssue({ code: "custom", message });
+    }),
 
   profileCompletion: z
     .union([z.string(), z.number()])
@@ -222,7 +215,10 @@ const educationEntry = z
       .string()
       .trim()
       .min(1, "Percentage / CGPA is required")
-      .refine((v) => !scoreError(v), (v) => ({ message: scoreError(v) })),
+      .superRefine((v, ctx) => {
+      const message = scoreError(v);
+      if (message) ctx.addIssue({ code: "custom", message });
+    }),
   })
   .refine(
     (ed) => {
@@ -266,9 +262,7 @@ export const jobSeekerSignupSchema = z
       .min(1, "Full name is required")
       .min(2, "Name must be at least 2 characters"),
 
-    gender: z.enum(GENDERS, {
-      errorMap: () => ({ message: "Please select a gender" }),
-    }),
+    gender: z.enum(GENDERS, { error: "Please select a gender" }),
 
     mobileNumber: mobile,
     email,
@@ -284,7 +278,10 @@ export const jobSeekerSignupSchema = z
     dob: z
       .string()
       .min(1, "Date of birth is required")
-      .refine((v) => !dobError(v), (v) => ({ message: dobError(v) })),
+      .superRefine((v, ctx) => {
+      const message = dobError(v);
+      if (message) ctx.addIssue({ code: "custom", message });
+    }),
 
     pinCode,
     address: z.string().trim().min(1, "Address is required"),
@@ -294,9 +291,7 @@ export const jobSeekerSignupSchema = z
     currentJobTitle: z.string().trim().min(1, "Current job title is required"),
     currentCompany: z.string().optional().or(z.literal("")),
 
-    totalExperience: z.enum(EXPERIENCE_RANGES, {
-      errorMap: () => ({ message: "Total experience is required" }),
-    }),
+    totalExperience: z.enum(EXPERIENCE_RANGES, { error: "Total experience is required" }),
     relevantExperience: z.string().optional().or(z.literal("")),
     currentSalary: z.string().optional().or(z.literal("")),
     expectedSalary: z.string().optional().or(z.literal("")),
@@ -306,12 +301,8 @@ export const jobSeekerSignupSchema = z
     preferredJobState: z.string().trim().min(1, "Preferred job state is required"),
     preferredJobCity: z.string().trim().min(1, "Preferred job city is required"),
 
-    jobType: z.enum(JOB_TYPES, {
-      errorMap: () => ({ message: "Job type is required" }),
-    }),
-    wfh: z.enum(WFH_OPTIONS, {
-      errorMap: () => ({ message: "Work from home preference is required" }),
-    }),
+    jobType: z.enum(JOB_TYPES, { error: "Job type is required" }),
+    wfh: z.enum(WFH_OPTIONS, { error: "Work from home preference is required" }),
 
     languagesKnown: jsonArray(z.string()).refine(
       (arr) => arr.length > 0,

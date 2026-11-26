@@ -38,7 +38,7 @@ function getSignupFeePaise(userType) {
 /** 1 month uses the verification fee. Longer plans use the catalog price. */
 function signupCharge(userType, planId) {
   const id = planId || "1m";
-  if (!["1m", "3m", "6m", "12m", "10k"].includes(id)) {
+  if (!/^[a-z0-9_-]{1,20}$/.test(id)) {
     throw new ApiError(400, "Unknown plan.");
   }
   if (id === "1m") {
@@ -46,6 +46,7 @@ function signupCharge(userType, planId) {
   }
   const plan = getPlanById(userType, id);
   if (!plan?.price) throw new ApiError(400, "Unknown plan.");
+  if (plan.active === false) throw new ApiError(400, "This plan is no longer available.");
   const quote = chargePaise(userType, plan.price * 100);
   return { planId: id, amountPaise: quote.totalPaise, gstIncluded: quote.gstIncluded };
 }

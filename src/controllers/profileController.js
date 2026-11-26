@@ -99,7 +99,7 @@ export async function changePassword(req, res) {
   const user = await req.userDoc.constructor.findById(req.userDoc._id).select("+passwordHash");
 
   const match = await bcrypt.compare(currentPassword, user.passwordHash);
-  if (!match) throw new ApiError(401, "Current password is incorrect.");
+  if (!match) throw new ApiError(400, "Current password is incorrect.");
 
   user.passwordHash = await bcrypt.hash(newPassword, 10);
   user.passwordChangedAt = new Date();

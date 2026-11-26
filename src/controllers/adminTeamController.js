@@ -8,6 +8,7 @@ import Affiliate from "../models/Affiliate.js";
 import { ApiError } from "../utils/ApiError.js";
 import { ApiResponse } from "../utils/ApiResponse.js";
 import { slugify } from "../utils/blogContent.js";
+import { BLOG_KEYS, hasStaffPermission } from "../services/staffPermissions.js";
 
 const STRONG = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{10,72}$/;
 
@@ -85,7 +86,9 @@ export async function createTeamMember(req, res) {
     bio: String(req.body.bio || "").trim().slice(0, 1200),
     image,
   });
-  const user = await AdminUser.create({ name, email, role: "blog", active: true, author: author._id, passwordHash: await bcrypt.hash(password, 10) });
+  /* A new blog manager never gets more blog rights than the administrator creating them. */
+  const permissions = BLOG_KEYS.filter((key) => hasStaffPermission(req.userDoc, key));
+  const user = await AdminUser.create({ name, email, role: "blog", active: true, author: author._id, passwordHash: await bcrypt.hash(password, 10), permissions, permissionsSet: true });
   res.status(201).json(new ApiResponse(201, present(user, author), "Blog manager created."));
 }
 

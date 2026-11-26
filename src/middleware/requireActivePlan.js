@@ -27,8 +27,8 @@ export function requireActivePlan(req, res, next) {
 
   if (state.status === "expired" || state.status === "grace") {
     const audience = user?.role === "company" || req.user?.role === "company"
-      ? "Upgrade your plan to browse and contact candidates again."
-      : "Upgrade your plan to share your profile and contact companies again.";
+      ? "Upgrade your plan to unlock your hiring features again."
+      : "Upgrade your plan to unlock your dashboard features again.";
     throw new ApiError(
       402,
       `Your plan has expired. ${audience}`,

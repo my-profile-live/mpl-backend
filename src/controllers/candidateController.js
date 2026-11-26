@@ -7,6 +7,7 @@ import { assertObjectId } from "../utils/objectId.js";
 import { ensurePublicSlug, PUBLIC_SLUG_RE } from "../utils/publicSlug.js";
 import { planIsLive } from "../constants/plans.js";
 import { paidCandidateQuery } from "../utils/candidateVisibility.js";
+import { cleanEmploymentHistory, cleanRichText } from "../utils/richText.js";
 
 const PUBLIC_FIELDS =
   "fullName photo currentJobTitle currentCompany totalExperience relevantExperience " +
@@ -56,8 +57,14 @@ async function contactedIdSet(companyId, jobSeekerIds) {
   return new Set(ids.map(String));
 }
 
+function withCleanHistory(obj) {
+  if (obj && Array.isArray(obj.employmentHistory)) obj.employmentHistory = cleanEmploymentHistory(obj.employmentHistory);
+  return obj;
+}
+
 function presentCandidate(doc, contactedIds, savedIds = null) {
-  const obj = doc.toObject ? doc.toObject() : doc;
+  const obj = doc.toObject ? doc.toObject() : { ...doc };
+  if (Array.isArray(obj.employmentHistory)) obj.employmentHistory = cleanEmploymentHistory(obj.employmentHistory);
   const id = String(obj._id);
   const presented = { ...maskContactInfo(obj, contactedIds.has(id)), isContacted: contactedIds.has(id) };
   if (savedIds) presented.isSaved = savedIds.has(id);
@@ -227,7 +234,7 @@ export async function getCandidate(req, res) {
 
   res.json(
     new ApiResponse(200, {
-      candidate: maskContactInfo(candidate.toObject(), isContacted),
+      candidate: maskContactInfo(withCleanHistory(candidate.toObject()), isContacted),
       isSaved: !!isSaved,
       isShortlisted: !!isShortlisted,
       isContacted,
@@ -287,7 +294,7 @@ export async function contactCandidate(req, res) {
     return res.json(
       new ApiResponse(
         200,
-        { candidate: candidate.toObject(), leadsRemaining: fresh?.leadsRemaining ?? 0 },
+        { candidate: withCleanHistory(candidate.toObject()), leadsRemaining: fresh?.leadsRemaining ?? 0 },
         "Already contacted."
       )
     );
@@ -307,7 +314,7 @@ export async function contactCandidate(req, res) {
       return res.json(
         new ApiResponse(
           200,
-          { candidate: candidate.toObject(), leadsRemaining: fresh?.leadsRemaining ?? 0 },
+          { candidate: withCleanHistory(candidate.toObject()), leadsRemaining: fresh?.leadsRemaining ?? 0 },
           "Already contacted."
         )
       );
@@ -333,7 +340,7 @@ export async function contactCandidate(req, res) {
   res.json(
     new ApiResponse(
       200,
-      { candidate: candidate.toObject(), leadsRemaining: updated.leadsRemaining },
+      { candidate: withCleanHistory(candidate.toObject()), leadsRemaining: updated.leadsRemaining },
       "Contact details unlocked."
     )
   );
@@ -480,7 +487,7 @@ function toPublicProfile(doc) {
         joiningDate: job.joiningDate || "",
         leavingDate: job.leavingDate || "",
         experience: job.experience || "",
-        responsibilities: job.responsibilities || "",
+        responsibilities: cleanRichText(job.responsibilities || ""),
         state: job.state || "",
         district: job.district || "",
       }))

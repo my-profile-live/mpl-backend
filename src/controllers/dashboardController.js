@@ -1,4 +1,4 @@
-import { computePlanState } from "../constants/plans.js";
+import { computePlanState, planIsLive } from "../constants/plans.js";
 import Interaction from "../models/Interaction.js";
 import JobSeeker from "../models/JobSeeker.js";
 import { ApiResponse } from "../utils/ApiResponse.js";
@@ -19,6 +19,22 @@ import { paidCandidateQuery } from "../utils/candidateVisibility.js";
  */
 export async function jobSeekerDashboard(req, res) {
   const jobSeekerId = req.userDoc._id;
+
+  /* No live plan: only the plan details are returned, so the locked dashboard has nothing to reveal. */
+  if (!planIsLive(req.userDoc)) {
+    return res.json(
+      new ApiResponse(200, {
+        locked: true,
+        completion: req.userDoc.profileCompletion,
+        leadsRemaining: 0,
+        currentPlan: req.userDoc.currentPlan || null,
+        planExpiry: req.userDoc.planExpiry || null,
+        plan: computePlanState(req.userDoc),
+        stats: { profileViews: 0, saves: 0, shortlists: 0, interviewInvites: 0 },
+        recentActivity: [],
+      })
+    );
+  }
 
   /* ─── 1) Distinct-company counts (stat cards) ─── */
   const [viewCompanies, saveCompanies, shortlistCompanies, contactCompanies, recentAgg] =
@@ -134,6 +150,21 @@ export async function jobSeekerDashboard(req, res) {
  */
 export async function companyDashboard(req, res) {
   const company = req.user.id;
+
+  if (!planIsLive(req.userDoc)) {
+    return res.json(
+      new ApiResponse(200, {
+        locked: true,
+        status: req.userDoc.status,
+        leadsRemaining: 0,
+        currentPlan: req.userDoc.currentPlan || null,
+        planExpiry: req.userDoc.planExpiry || null,
+        plan: computePlanState(req.userDoc),
+        stats: { saved: 0, shortlisted: 0, contacted: 0, activeJobs: 0 },
+        recentActivity: [],
+      })
+    );
+  }
   const paidIds = await JobSeeker.find(paidCandidateQuery()).distinct("_id");
   const paid = new Set(paidIds.map((id) => String(id)));
   const onlyPaid = (ids) => ids.filter((id) => paid.has(String(id)));

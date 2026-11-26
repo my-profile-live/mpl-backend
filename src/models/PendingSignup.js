@@ -25,6 +25,9 @@ const pendingSignupSchema = new mongoose.Schema(
     emailOtpHash: { type: String, default: null },
     emailOtpExpires: { type: Date, default: null },
 
+    /* Wrong codes entered. After MAX_OTP_ATTEMPTS the signup is discarded and must start again. */
+    otpAttempts: { type: Number, default: 0 },
+
     /* Payment tracking */
     paymentDone: { type: Boolean, default: false },
     paymentAmount: { type: Number, default: 0 },

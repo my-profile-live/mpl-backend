@@ -2,6 +2,8 @@ import mongoose from "mongoose";
 import Interaction from "../models/Interaction.js";
 import PlanPayment from "../models/PlanPayment.js";
 import CouponUse from "../models/CouponUse.js";
+import ErrorLog from "../models/ErrorLog.js";
+import { recordDbIssue } from "../services/metrics.js";
 
 /**
  * Connects to MongoDB using Mongoose.
@@ -10,7 +12,8 @@ import CouponUse from "../models/CouponUse.js";
 export async function connectDB() {
   try {
     mongoose.set("strictQuery", true);
-    const conn = await mongoose.connect(process.env.MONGO_URI);
+    const conn = await mongoose.connect(process.env.MONGO_URI, { monitorCommands: true });
+    watchDatabase(conn.connection.getClient());
     console.log(`[db] MongoDB connected -> ${conn.connection.host}/${conn.connection.name}`);
     await ensureActionIndex();
     await keepPaidInvoices();
@@ -19,6 +22,23 @@ export async function connectDB() {
     console.error("[db] MongoDB connection failed:", err.message);
     process.exit(1);
   }
+}
+
+/** Notes failed and slow database commands for the control center's health pages. */
+function watchDatabase(client) {
+  const IGNORED = new Set(["hello", "isMaster", "ismaster", "ping", "saslStart", "saslContinue", "endSessions"]);
+  client.on("commandFailed", (event) => {
+    if (IGNORED.has(event.commandName)) return;
+    const issue = { kind: "failed", command: event.commandName, ms: event.duration, message: String(event.failure?.message || event.failure || "").slice(0, 200) };
+    recordDbIssue(issue);
+    /* Duplicate-key (11000) errors are normal validation, so they are not stored as errors. */
+    if (event.failure?.code !== 11000 && event.commandName !== "createIndexes") {
+      ErrorLog.create({ kind: "database", message: `${event.commandName}: ${issue.message}`, meta: { ms: event.duration } }).catch(() => {});
+    }
+  });
+  client.on("commandSucceeded", (event) => {
+    if (event.duration >= 500 && !IGNORED.has(event.commandName)) recordDbIssue({ kind: "slow", command: event.commandName, ms: event.duration, message: "Took longer than 500 ms" });
+  });
 }
 
 /** One unlock, save, or shortlist per company and candidate. Views can repeat. */

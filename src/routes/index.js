@@ -11,6 +11,7 @@ import publicRoues from "./publicRoutes.js";
 import adminRoutes from "./adminRoutes.js";
 import agentRoutes from "./agentRoutes.js";
 import referralRoutes from "./referralRoutes.js";
+import controlRoutes from "./controlRoutes.js";
 
 const router = Router();
 
@@ -28,5 +29,6 @@ router.use("/public", publicRoues);
 router.use("/admin", adminRoutes);
 router.use("/agent", agentRoutes);
 router.use("/referral", referralRoutes);
+router.use("/control", controlRoutes);
 
 export default router;

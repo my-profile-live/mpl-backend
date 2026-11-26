@@ -4,6 +4,8 @@ import { ApiError } from "../utils/ApiError.js";
 import { ApiResponse } from "../utils/ApiResponse.js";
 import { getPlansForUser, getPlanById, EXTRA_LEAD_PRICING } from "../data/plans.js";
 import { planIsLive } from "../constants/plans.js";
+import { featureOpen, featureMessage } from "../middleware/featureGate.js";
+import { hasPermission } from "../services/permissions.js";
 import {
   cashfreeConfig,
   checkoutReturnUrl,
@@ -19,6 +21,7 @@ import { quoteOffer, recordCouponPayment } from "../utils/couponPricing.js";
 import { nanoid } from "nanoid";
 import { debitWallet, walletBalance } from "../utils/wallet.js";
 import { markReferralEligible, rewardReferrer } from "../utils/referral.js";
+import { moduleOn } from "../services/modules.js";
 
 async function emailPaidInvoice(user, userType, paymentId) {
   try {
@@ -101,7 +104,8 @@ function isWalletOrder(orderId) {
 
 /** How much of a price the wallet covers. The card or UPI part is never below ₹1. */
 async function splitWallet({ userType, user, totalPaise, useWallet }) {
-  if (!useWallet || userType !== "jobseeker") return { walletPaise: 0, gatewayPaise: totalPaise };
+  /* While Refer & Earn is switched off the wallet is hidden, so it is not spent either. The balance is kept. */
+  if (!useWallet || userType !== "jobseeker" || !moduleOn("referrals") || !hasPermission(userType, user, "walletSpend")) return { walletPaise: 0, gatewayPaise: totalPaise };
   const balance = await walletBalance(user._id);
   let walletPaise = Math.max(0, Math.min(balance, totalPaise));
   let gatewayPaise = totalPaise - walletPaise;
@@ -139,6 +143,8 @@ async function claimPaidRecord(record) {
     if (!(record.walletPaise > 0) || record.amount !== 0) {
       throw new ApiError(400, "This wallet order is not valid.");
     }
+  } else if (record.dummy && paymentMode() === "dummy") {
+    /* Test mode: there is no gateway, so the card part is simulated as paid. */
   } else {
     let remote;
     try {
@@ -176,6 +182,11 @@ export async function getPlans(req, res) {
   );
 }
 
+/** GET /api/public/plans: the live plan list and extra-lead pricing, for the signup and pricing pages. No login needed. */
+export async function publicPlans(req, res) {
+  res.json(new ApiResponse(200, { jobseeker: getPlansForUser("jobseeker"), company: getPlansForUser("company"), extraLeads: EXTRA_LEAD_PRICING }));
+}
+
 export async function getMySubscription(req, res) {
   const sub = await Subscription.findOne({
     owner: req.user.id,
@@ -201,9 +212,11 @@ export async function getMySubscription(req, res) {
 export async function createPlanOrder(req, res) {
   const { planId } = req.body;
   const userType = req.user.role;
+  if (!hasPermission(userType, req.userDoc, "planPurchase")) throw new ApiError(403, "Your account does not have permission to buy plans. Please contact support.", { code: "PERMISSION_DENIED", permission: "planPurchase" });
 
   const plan = getPlanById(userType, planId);
   if (!plan) throw new ApiError(400, "Unknown plan.");
+  if (plan.active === false) throw new ApiError(400, "This plan is no longer available.");
   if (!plan.price || plan.price <= 0) {
     throw new ApiError(400, "This plan is not purchasable.");
   }
@@ -224,7 +237,6 @@ export async function createPlanOrder(req, res) {
 
   /* Referral wallet (job seekers). In test mode only a full wallet payment is simulated. */
   let split = await splitWallet({ userType, user: req.userDoc, totalPaise, useWallet: Boolean(req.body.useWallet) });
-  if (mode === "dummy" && split.gatewayPaise > 0) split = { walletPaise: 0, gatewayPaise: totalPaise };
   const amountPaise = split.gatewayPaise;
 
   if (split.walletPaise > 0 && split.gatewayPaise === 0) {
@@ -260,6 +272,26 @@ export async function createPlanOrder(req, res) {
     const orderId = `dummy_plan_${Date.now()}_${Math.random()
       .toString(36)
       .slice(2, 8)}`;
+    /* Test mode with a wallet part: keep a real order so the wallet is spent first and only the rest is "paid". */
+    if (split.walletPaise > 0) {
+      await PlanPayment.create({
+        userType,
+        user: req.userDoc._id,
+        userModel: "JobSeeker",
+        purpose: "plan",
+        planId: plan.id,
+        orderId,
+        paymentId: orderId,
+        amount: amountPaise,
+        walletPaise: split.walletPaise,
+        currency: "INR",
+        status: "created",
+        dummy: true,
+        couponCode: quoted.coupon ? quoted.code : null,
+        listAmount: quoted.listPaise || totalPaise,
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+      });
+    }
     return res.json(
       new ApiResponse(
         200,
@@ -267,6 +299,8 @@ export async function createPlanOrder(req, res) {
           dummy: true,
           orderId,
           amount: amountPaise,
+          walletPaise: split.walletPaise,
+          totalPaise,
           currency: "INR",
           planId: plan.id,
           planLabel: plan.label,
@@ -330,7 +364,10 @@ export async function verifyPlanPayment(req, res) {
   const userType = req.user.role;
   const user = req.userDoc;
   const walletOrder = isWalletOrder(orderId);
-  const mode = walletOrder ? "live" : paymentMode();
+  const testOrderWithWallet =
+    !walletOrder && orderId && paymentMode() === "dummy" &&
+    Boolean(await PlanPayment.exists({ orderId, user: user._id, purpose: "plan", dummy: true }));
+  const mode = walletOrder || testOrderWithWallet ? "live" : paymentMode();
   if (mode === "unavailable") {
     throw new ApiError(503, "Payments are temporarily unavailable.");
   }
@@ -481,7 +518,10 @@ export async function verifyPlanPayment(req, res) {
  * Creates a Razorpay order for an extra-leads top-up.
  */
 export async function createExtraLeadsOrder(req, res) {
-  const count = Number(req.body.count);
+  if (!featureOpen("extraCredits")) throw new ApiError(503, featureMessage("extraCredits"), { code: "FEATURE_COMING_SOON", feature: "extraCredits" });
+  if (!hasPermission(req.user.role, req.userDoc, "extraCredits")) throw new ApiError(403, "Your account does not have permission to buy extra credits. Please contact support.", { code: "PERMISSION_DENIED", permission: "extraCredits" });
+  const countText = String(req.body.count ?? "").trim();
+  const count = /^\d{1,5}$/.test(countText) ? Number(countText) : NaN;
   const userType = req.user.role;
   const pricing = EXTRA_LEAD_PRICING[userType];
 
@@ -489,8 +529,8 @@ export async function createExtraLeadsOrder(req, res) {
   if (!planIsLive(req.userDoc)) {
     throw new ApiError(402, "Your plan has expired. Upgrade your plan before buying extra credits.");
   }
-  if (!count || count < pricing.minimum) {
-    throw new ApiError(400, `Minimum purchase is ${pricing.minimum} leads.`);
+  if (!Number.isInteger(count) || count < pricing.minimum) {
+    throw new ApiError(400, `Minimum purchase is ${pricing.minimum} whole leads.`);
   }
   if (count > 500) {
     throw new ApiError(400, "Maximum purchase is 500 leads per order.");
@@ -616,7 +656,7 @@ export async function verifyExtraLeadsPayment(req, res) {
 
   if (mode === "dummy") {
     leadsCount = Number(count);
-    if (!leadsCount || leadsCount < pricing.minimum) {
+    if (!Number.isInteger(leadsCount) || leadsCount < pricing.minimum) {
       throw new ApiError(400, `Minimum purchase is ${pricing.minimum} leads.`);
     }
     const amountPaise = chargePaise(userType, leadsCount * pricing.perLead * 100).totalPaise;

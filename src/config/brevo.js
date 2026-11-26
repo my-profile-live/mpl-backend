@@ -1,33 +1,40 @@
-import * as brevo from "@getbrevo/brevo";
-
 /**
  * Brevo transactional email.
  * Templates: email OTP, password reset code, welcome, password reset link.
  * Env is read at send time so dotenv can load after this module is imported.
+ *
+ * SECURITY: talks to Brevo's REST API with fetch instead of the @getbrevo/brevo SDK. The SDK pulled in
+ * the deprecated "request" client and old form-data/qs/tough-cookie/uuid packages with published advisories.
+ * Endpoint: POST https://api.brevo.com/v3/smtp/email (same JSON fields the SDK sent).
  */
+
+import EmailLog from "../models/EmailLog.js";
+import { getSetting, getSecret } from "../services/settings.js";
+import { sendViaSmtp } from "../services/mailer.js";
 
 const LOGO_URL = "https://myprofilelive.com/email-logo.jpg";
 const SUPPORT_EMAIL = "info@myprofilelive.com";
+const BREVO_TIMEOUT_MS = 15000;
 
-let _apiInstance = null;
-
-function getApiInstance() {
-  if (_apiInstance) return _apiInstance;
-
-  const apiKey = process.env.BREVO_API_KEY;
+function getApiKey() {
+  /* A key saved in the control center wins over the environment one. */
+  const apiKey = getSecret("email", "brevoApiKey") || process.env.BREVO_API_KEY;
   if (!apiKey) {
     throw new Error("Brevo is not configured (BREVO_API_KEY missing).");
   }
+  return apiKey;
+}
 
-  const instance = new brevo.TransactionalEmailsApi();
-  instance.setApiKey(brevo.TransactionalEmailsApiApiKeys.apiKey, apiKey);
-  _apiInstance = instance;
-  return _apiInstance;
+/* Only overridable for local tests (a fake server). Production always uses Brevo. */
+function brevoEndpoint() {
+  const base = process.env.NODE_ENV !== "production" && process.env.BREVO_API_BASE ? process.env.BREVO_API_BASE : "https://api.brevo.com";
+  return `${base.replace(/\/$/, "")}/v3/smtp/email`;
 }
 
 function getSender() {
-  const email = process.env.BREVO_SENDER_EMAIL;
-  const name = process.env.BREVO_SENDER_NAME || "My Profile Live";
+  const saved = getSetting("email").brevo || {};
+  const email = saved.senderEmail || process.env.BREVO_SENDER_EMAIL;
+  const name = saved.senderName || process.env.BREVO_SENDER_NAME || "My Profile Live";
 
   if (!email) {
     throw new Error("Brevo is not configured (BREVO_SENDER_EMAIL missing).");
@@ -113,31 +120,87 @@ function plainText(html) {
     .trim();
 }
 
-export async function sendEmail({ to, subject, html, text, attachments, replyTo }) {
-  const email = new brevo.SendSmtpEmail();
-  email.sender = getSender();
-  email.to = [{ email: to }];
-  email.subject = subject;
-  email.htmlContent = html;
-  email.textContent = text || plainText(html);
-  if (replyTo) email.replyTo = { email: replyTo.email, name: replyTo.name || undefined };
-  if (attachments?.length) email.attachment = attachments;
+async function sendViaBrevo({ to, subject, html, text, attachments, replyTo }) {
+  const body = {
+    sender: getSender(),
+    to: [{ email: to }],
+    subject,
+    htmlContent: html,
+    textContent: text || plainText(html),
+  };
+  if (replyTo) body.replyTo = { email: replyTo.email, ...(replyTo.name ? { name: replyTo.name } : {}) };
+  if (attachments?.length) body.attachment = attachments.map((a) => ({ name: a.name, content: a.content }));
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), BREVO_TIMEOUT_MS);
+  let response;
   try {
-    return await getApiInstance().sendTransacEmail(email);
-  } catch (err) {
-    console.error("[brevo] sendTransacEmail failed:", {
-      status: err?.response?.statusCode,
-      body: err?.response?.body,
-      message: err.message,
+    response = await fetch(brevoEndpoint(), {
+      method: "POST",
+      headers: { "api-key": getApiKey(), accept: "application/json", "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal: controller.signal,
     });
+  } catch (err) {
+    console.error("[brevo] send failed:", { message: err.message });
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const raw = await response.text();
+  let data = null;
+  try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
+  if (!response.ok) {
+    console.error("[brevo] send failed:", { status: response.status, code: data?.code, message: data?.message });
+    const error = new Error(data?.message || `Brevo responded with ${response.status}`);
+    error.statusCode = response.status;
+    throw error;
+  }
+  return data;
+}
+
+/**
+ * Sends one email through the provider chosen in the control center (Brevo or SMTP) and logs the result.
+ * The log keeps only the recipient, subject and outcome, never the message itself.
+ */
+export async function sendEmail(options) {
+  const provider = getSetting("email").provider === "smtp" ? "smtp" : "brevo";
+  const started = Date.now();
+  const entry = { to: String(options.to || "").slice(0, 200), subject: String(options.subject || "").slice(0, 200), provider, kind: options.kind || "system" };
+  try {
+    const result = provider === "smtp" ? await sendViaSmtp(options) : await sendViaBrevo(options);
+    EmailLog.create({ ...entry, status: "sent", durationMs: Date.now() - started }).catch(() => {});
+    return result;
+  } catch (err) {
+    EmailLog.create({ ...entry, status: "failed", error: String(err.message || err).slice(0, 300), durationMs: Date.now() - started }).catch(() => {});
     throw err;
   }
 }
 
+/* Templates edited in the control center. {{name}}, {{otp}} and {{resetUrl}} are replaced with safe text. */
+export const TEMPLATE_KEYS = {
+  emailOtp: { label: "Email verification code", vars: ["otp"] },
+  passwordResetOtp: { label: "Password reset code", vars: ["otp"] },
+  welcome: { label: "Welcome email", vars: ["name"] },
+  passwordResetLink: { label: "Password reset link", vars: ["name", "resetUrl"] },
+};
+
+function customTemplate(key, vars) {
+  const t = getSetting("email").templates?.[key];
+  if (!t || t.enabled === false || (!t.subject && !t.body)) return null;
+  const fill = (text, safe) => String(text || "").replace(/\{\{\s*(\w+)\s*\}\}/g, (_, name) => (name in vars ? (safe ? escapeHtml(vars[name]) : String(vars[name])) : ""));
+  return { subject: fill(t.subject, false).replace(/[\r\n]+/g, " "), body: fill(t.body, true) };
+}
+
 export async function sendEmailOtp(to, otp) {
+  const custom = customTemplate("emailOtp", { otp });
+  if (custom) {
+    return sendEmail({ to, kind: "emailOtp", subject: custom.subject || "Your My Profile Live verification code", html: emailLayout({ preheader: `Your verification code is ${otp}.`, title: "Verify your email", bodyHtml: custom.body }) });
+  }
   return sendEmail({
     to,
+    kind: "emailOtp",
     subject: "Your My Profile Live verification code",
     html: emailLayout({
       preheader: `Your verification code is ${otp}. It expires in 10 minutes.`,
@@ -152,8 +215,13 @@ export async function sendEmailOtp(to, otp) {
 }
 
 export async function sendPasswordResetEmail(to, otp) {
+  const custom = customTemplate("passwordResetOtp", { otp });
+  if (custom) {
+    return sendEmail({ to, kind: "passwordResetOtp", subject: custom.subject || "Reset your My Profile Live password", html: emailLayout({ preheader: `Your password reset code is ${otp}.`, title: "Reset your password", bodyHtml: custom.body }) });
+  }
   return sendEmail({
     to,
+    kind: "passwordResetOtp",
     subject: "Reset your My Profile Live password",
     html: emailLayout({
       preheader: `Your password reset code is ${otp}. It expires in 10 minutes.`,
@@ -169,8 +237,13 @@ export async function sendPasswordResetEmail(to, otp) {
 
 export async function sendWelcomeEmail(to, name) {
   const safeName = escapeHtml(name || "there");
+  const custom = customTemplate("welcome", { name: name || "there" });
+  if (custom) {
+    return sendEmail({ to, kind: "welcome", subject: custom.subject || "Welcome to My Profile Live", html: emailLayout({ preheader: "Your My Profile Live account is ready.", title: `Welcome, ${name || "there"}`, bodyHtml: custom.body }) });
+  }
   return sendEmail({
     to,
+    kind: "welcome",
     subject: "Welcome to My Profile Live",
     html: emailLayout({
       preheader: "Your My Profile Live account is ready.",
@@ -188,8 +261,13 @@ export async function sendWelcomeEmail(to, name) {
 export async function sendPasswordResetLink(to, name, resetUrl) {
   const safeName = escapeHtml(name || "there");
   const safeUrl = escapeHtml(resetUrl);
+  const custom = customTemplate("passwordResetLink", { name: name || "there", resetUrl });
+  if (custom) {
+    return sendEmail({ to, kind: "passwordResetLink", subject: custom.subject || "Reset your My Profile Live password", html: emailLayout({ preheader: "Reset your My Profile Live password.", title: "Reset your password", bodyHtml: custom.body }) });
+  }
   return sendEmail({
     to,
+    kind: "passwordResetLink",
     subject: "Reset your My Profile Live password",
     html: emailLayout({
       preheader: "Reset your My Profile Live password. This link is valid for 30 minutes.",

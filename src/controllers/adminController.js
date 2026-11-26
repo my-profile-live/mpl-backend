@@ -10,8 +10,12 @@ import { ApiError } from "../utils/ApiError.js";
 import { ApiResponse } from "../utils/ApiResponse.js";
 import { signToken } from "../utils/jwt.js";
 import { emailLayout, sendEmail } from "../config/brevo.js";
+import { staffGrants } from "../services/staffPermissions.js";
+import { twoFactorChallenge } from "../services/twoFactor.js";
+import { assertStaffSignInOpen } from "../services/modules.js";
 
 const HIDDEN = "-passwordHash";
+const DUMMY_HASH = bcrypt.hashSync("mpl-invalid-staff-login", 10);
 
 function csvEscape(value) {
   let text = value == null ? "" : String(value);
@@ -19,6 +23,22 @@ function csvEscape(value) {
   if (/[",\n]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
   return text;
 }
+
+/** Reads a coupon date. Empty means no date. Returns a Date or throws a clear error. */
+function couponDate(value, label) {
+  if (value === undefined || value === null || value === "") return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) throw new ApiError(400, `${label} is not a valid date.`);
+  return date;
+}
+
+function checkCouponDates(startsAt, endsAt, { allowPast = false } = {}) {
+  if (endsAt && !allowPast && endsAt.getTime() < Date.now()) throw new ApiError(400, "The expiry date cannot be in the past.");
+  if (startsAt && endsAt && endsAt.getTime() < startsAt.getTime()) throw new ApiError(400, "The expiry date must be after the start date.");
+}
+
+const COUPON_CODE = /^[A-Z0-9_-]{3,30}$/;
+const twoDecimals = (value) => Math.round(Number(value) * 100) === Number(value) * 100 || Math.abs(Math.round(Number(value) * 100) - Number(value) * 100) < 1e-6;
 
 function percentInRange(value) {
   const number = Number(value);
@@ -36,15 +56,20 @@ export async function login(req, res) {
   const email = String(req.body.email || "").trim().toLowerCase();
   const password = String(req.body.password || "");
   const admin = await AdminUser.findOne({ email }).select("+passwordHash");
-  if (!admin || admin.active === false || !(await bcrypt.compare(password, admin.passwordHash))) {
+  /* Compare against a dummy hash when the email is unknown, so response time does not reveal staff emails. */
+  const passwordOk = await bcrypt.compare(password, admin?.passwordHash || DUMMY_HASH);
+  /* The developer account signs in through the control center only. */
+  if (!admin || admin.active === false || admin.role === "superadmin" || !passwordOk) {
     throw new ApiError(401, "Invalid admin login.");
   }
   const role = admin.role === "blog" ? "blog" : "admin";
+  assertStaffSignInOpen(role);
+  if (admin.totpEnabled) return res.json(new ApiResponse(200, twoFactorChallenge(role, admin), "Enter the code from your authenticator app."));
   const token = signToken({ id: admin._id.toString(), role });
   res.json(new ApiResponse(200, {
     token,
     userType: role,
-    profile: { id: admin._id, name: admin.name, email: admin.email },
+    profile: { id: admin._id, name: admin.name, email: admin.email, permissions: staffGrants(admin) },
   }, "Admin login successful."));
 }
 
@@ -232,14 +257,19 @@ export async function createCoupon(req, res) {
   if (!code || !tag || !(discountPercent > 0) || discountPercent > 100) {
     throw new ApiError(400, "Code, tag, and a discount from 1 to 100 are required.");
   }
+  if (!COUPON_CODE.test(code)) throw new ApiError(400, "The code can use letters, numbers, - and _ only (3 to 30 characters, no spaces).");
+  if (!twoDecimals(discountPercent)) throw new ApiError(400, "The discount can have at most 2 decimal places.");
+  const startsAt = couponDate(req.body.startsAt, "The start date");
+  const endsAt = req.body.noExpiry ? null : couponDate(req.body.endsAt, "The expiry date");
+  checkCouponDates(startsAt, endsAt);
   const coupon = await Coupon.create({
     code,
     tag,
     discountPercent,
     appliesTo: req.body.appliesTo || "both",
     usage: req.body.usage === "repeat" ? "repeat" : "once",
-    startsAt: req.body.startsAt || null,
-    endsAt: req.body.noExpiry ? null : req.body.endsAt || null,
+    startsAt,
+    endsAt,
     active: true,
   });
   if (req.body.affiliate) await assignCouponAgent(coupon, req.body.affiliate);
@@ -250,19 +280,28 @@ export async function createCoupon(req, res) {
 export async function updateCoupon(req, res) {
   const coupon = await Coupon.findById(req.params.id);
   if (!coupon) throw new ApiError(404, "Coupon not found.");
-  if (req.body.tag != null) coupon.tag = String(req.body.tag).trim();
+  if (req.body.tag != null) {
+    const tag = String(req.body.tag).trim();
+    if (!tag) throw new ApiError(400, "A tag is required.");
+    coupon.tag = tag;
+  }
   if (req.body.discountPercent != null) {
     if (!percentInRange(req.body.discountPercent)) {
       throw new ApiError(400, "Discount must be from 1 to 100.");
     }
+    if (!twoDecimals(req.body.discountPercent)) throw new ApiError(400, "The discount can have at most 2 decimal places.");
     coupon.discountPercent = Number(req.body.discountPercent);
   }
   if (req.body.appliesTo) coupon.appliesTo = req.body.appliesTo;
   if (req.body.usage === "once" || req.body.usage === "repeat") coupon.usage = req.body.usage;
   if (req.body.active != null) coupon.active = Boolean(req.body.active);
+  const prevEnds = coupon.endsAt ? coupon.endsAt.getTime() : null;
   if (req.body.noExpiry) coupon.endsAt = null;
-  else if (req.body.endsAt !== undefined) coupon.endsAt = req.body.endsAt || null;
-  if (req.body.startsAt !== undefined) coupon.startsAt = req.body.startsAt || null;
+  else if (req.body.endsAt !== undefined) coupon.endsAt = couponDate(req.body.endsAt, "The expiry date");
+  if (req.body.startsAt !== undefined) coupon.startsAt = couponDate(req.body.startsAt, "The start date");
+  /* An expired coupon can still be edited, but a newly chosen past expiry is refused. */
+  const endsChanged = (coupon.endsAt ? coupon.endsAt.getTime() : null) !== prevEnds;
+  checkCouponDates(coupon.startsAt, coupon.endsAt, { allowPast: !endsChanged });
   if (req.body.affiliate !== undefined) await assignCouponAgent(coupon, req.body.affiliate);
   await coupon.save();
   res.json(new ApiResponse(200, { coupon }, "Coupon updated."));
@@ -476,6 +515,11 @@ export async function createAffiliate(req, res) {
   const password = String(req.body.password || "");
   const shortCode = linkCode(req.body.shortCode) || linkCode(loginId);
   const linkType = req.body.linkType;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) throw new ApiError(400, "Enter a valid email address.");
+  if (!/^[a-z0-9._-]{3,30}$/.test(loginId)) throw new ApiError(400, "Login id can use letters, numbers, dot, dash and underscore only (3 to 30 characters, no spaces).");
+  if (password.length >= 8 && !(/[A-Za-z]/.test(password) && /\d/.test(password) && /[^A-Za-z0-9]/.test(password))) {
+    throw new ApiError(400, "The password needs letters, a number and a symbol.");
+  }
   if (!username || !loginId || !email || password.length < 8 || shortCode.length < 3) {
     throw new ApiError(400, "Username, login id, email, an 8-character password, and a short link of at least 3 characters are required.");
   }
@@ -495,6 +539,8 @@ export async function createAffiliate(req, res) {
   if (linkType === "coupon_commission" && (commissionPercent <= 0 || commissionPercent > 100)) {
     throw new ApiError(400, "A commission link needs a commission from 1 to 100.");
   }
+
+  if (await Affiliate.exists({ email })) throw new ApiError(409, "An agent with this email already exists.");
 
   const passwordHash = await bcrypt.hash(password, 10);
   const affiliate = await Affiliate.create({
@@ -555,7 +601,9 @@ export async function createAffiliate(req, res) {
     console.error("[affiliate-email]", err.message);
   }
 
-  res.status(201).json(new ApiResponse(201, { affiliate, emailed }, "Affiliate created."));
+  const safe = affiliate.toObject();
+  delete safe.passwordHash;
+  res.status(201).json(new ApiResponse(201, { affiliate: safe, emailed }, "Affiliate created."));
 }
 
 export async function updateAffiliate(req, res) {

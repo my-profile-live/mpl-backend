@@ -13,6 +13,13 @@ import Company from "../models/Company.js";
 import mongoose from "mongoose";
 
 async function run() {
+  /* SECURITY: this script creates accounts with a well-known password. It must never touch a real database. */
+  const uri = String(process.env.MONGO_URI || "");
+  const local = /^mongodb:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(uri);
+  if (process.env.NODE_ENV === "production" || !local) {
+    console.error("Refusing to seed: demo accounts use a public password. Run this only against a local database (127.0.0.1 or localhost) and not in production.");
+    process.exit(1);
+  }
   await connectDB();
 
   const passwordHash = await bcrypt.hash("password123", 10);
